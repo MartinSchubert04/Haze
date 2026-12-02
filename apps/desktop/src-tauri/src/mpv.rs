@@ -50,10 +50,19 @@ impl Mpv {
             // Con esto pasa a una salida nula y la app avisa (ver check_audio).
             "--audio-fallback-to-null=yes",
             "--audio-client-name=Haze",
+            // El nombre de la sesion en el mezclador de volumen de Windows; sin esto es
+            // "<tema> - mpv".
+            "--title=Haze",
             "--ytdl-format=bestaudio/best",
             "--cache=yes",
             "--demuxer-max-bytes=32MiB",
         ]);
+        // mpv publica su propio panel de medios de Windows, repetido con el de Haze
+        // (media_keys). La opcion es de mpv 0.40 y un mpv que no la conoce no arranca: solo
+        // con el que baja Haze, que es siempre el ultimo.
+        if mpv.starts_with(tools::bin_dir()) {
+            cmd.arg("--media-controls=no");
+        }
         cmd.arg(format!("--volume={volume}"));
         // Para probar sin parlantes: HAZE_MPV_ARGS="--ao=null".
         if let Ok(extra) = std::env::var("HAZE_MPV_ARGS") {
@@ -90,10 +99,15 @@ impl Mpv {
         });
 
         output.attach(tx.clone());
+        let pid = child.id();
         tauri::async_runtime::spawn(async move {
             let mut lines = BufReader::new(read).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                if v["event"] == "audio-reconfig" {
+                    // mpv le pone su icono a la sesion cada vez que abre la salida.
+                    tauri::async_runtime::spawn_blocking(move || brand_session(pid));
+                }
                 if let Some(list) = device_list(&v) {
                     output.set_devices(list);
                     continue;
@@ -340,6 +354,45 @@ fn kill_with_parent(child: &std::process::Child) {
 
 #[cfg(not(windows))]
 fn kill_with_parent(_child: &std::process::Child) {}
+
+/// En el mezclador de volumen de Windows la musica aparece como "Haze" con el icono de
+/// Haze, y no con el de mpv. Recorre todas las salidas porque mpv puede estar sonando por
+/// una que no es la de Windows (Ajustes, "Salida de audio").
+#[cfg(windows)]
+fn brand_session(pid: u32) {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::*;
+
+    let Ok(exe) = std::env::current_exe() else { return };
+    let icon = HSTRING::from(format!("{},0", exe.display()));
+    let name = HSTRING::from("Haze");
+    let run = || -> windows::core::Result<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let list = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            for i in 0..list.GetCount()? {
+                let manager: IAudioSessionManager2 = list.Item(i)?.Activate(CLSCTX_ALL, None)?;
+                let sessions = manager.GetSessionEnumerator()?;
+                for j in 0..sessions.GetCount()? {
+                    let session = sessions.GetSession(j)?.cast::<IAudioSessionControl2>()?;
+                    if session.GetProcessId().ok() == Some(pid) {
+                        let _ = session.SetDisplayName(&name, std::ptr::null());
+                        let _ = session.SetIconPath(&icon, std::ptr::null());
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = run() {
+        log::debug!("no se pudo nombrar la sesion de audio de mpv: {e}");
+    }
+}
+
+#[cfg(not(windows))]
+fn brand_session(_pid: u32) {}
 
 #[cfg(test)]
 mod tests {

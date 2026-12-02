@@ -1,19 +1,17 @@
 <script lang="ts">
   // Confirmar antes de borrar, con el estilo de Haze en vez del cartel de Windows. Suena el
-  // aviso de Ethereon (assets/sounds/approval.wav) al aparecer.
+  // aviso de Ethereon (assets/sounds/approval.wav) al aparecer, desde Rust: si sonara aca,
+  // Haze tendria una segunda sesion en el mezclador de volumen de Windows (ver alert.rs).
   import { TriangleAlert } from "@lucide/svelte";
+  import { api } from "../api";
   import { store } from "../store.svelte";
-  import approval from "../../assets/sounds/approval.wav?url";
 
   let ok = $state<HTMLButtonElement>();
 
   $effect(() => {
     if (!store.confirmDialog) return;
-    const sound = new Audio(approval);
-    sound.volume = 0.6;
-    sound.play().catch(() => {});
+    api.alertSound().catch(() => {});
     queueMicrotask(() => ok?.focus());
-    return () => sound.pause();
   });
 
   function answer(yes: boolean) {

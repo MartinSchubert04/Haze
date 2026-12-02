@@ -61,6 +61,8 @@ export const api = {
   saveSettings: (settings: Settings) => invoke("settings_set", { settings }),
   /** Las salidas de audio conectadas (vacio hasta que arranca mpv). */
   audioDevices: () => invoke<AudioDevice[]>("audio_devices"),
+  /** El aviso al pedir confirmacion; suena desde Rust (ver alert.rs). */
+  alertSound: () => invoke("alert_sound"),
   ytSearch: (query: string) => invoke<Song[]>("yt_search", { query }),
   ytInspect: (url: string) => invoke<LinkInfo>("yt_inspect", { url }),
   ytPrepare: () => invoke("yt_prepare"),

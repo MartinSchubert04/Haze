@@ -4,6 +4,7 @@
 //! Al cerrar la ventana se destruye el WebView entero: de fondo queda solo este proceso
 //! y mpv, que es lo que lo hace liviano.
 
+mod alert;
 mod discord;
 mod library;
 mod media_keys;
@@ -356,6 +357,12 @@ fn settings_set(app: AppHandle, settings: Settings) {
     }
 }
 
+/// El aviso de "seguro que queres borrar?" (ver alert).
+#[tauri::command]
+fn alert_sound() {
+    alert::play();
+}
+
 /// Las salidas de audio conectadas, para elegir en Ajustes.
 #[tauri::command]
 fn audio_devices(app: AppHandle) -> Vec<mpv::AudioDevice> {
@@ -479,6 +486,9 @@ fn defer(app: &AppHandle, open: fn(&AppHandle)) {
 static OPENING_MAIN: AtomicBool = AtomicBool::new(false);
 static OPENING_MINI: AtomicBool = AtomicBool::new(false);
 
+/// El tamaño minimo de la ventana grande, en pixeles logicos.
+const MAIN_MIN: (f64, f64) = (780.0, 520.0);
+
 pub fn show_main(app: &AppHandle) {
     youtube::keep_running();
     if let Some(w) = app.get_webview_window("main") {
@@ -498,7 +508,7 @@ pub fn show_main(app: &AppHandle) {
     let mut b = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Haze")
         .inner_size(1120.0, 720.0)
-        .min_inner_size(780.0, 520.0)
+        .min_inner_size(MAIN_MIN.0, MAIN_MIN.1)
         .decorations(false)
         .transparent(true)
         .shadow(true)
@@ -535,6 +545,10 @@ pub fn show_main(app: &AppHandle) {
             Some(a) => (s.width.min(a.width), s.height.min(a.height)),
             None => (s.width.min(1920), s.height.min(1080)),
         };
+        // Y nunca mas chica que el minimo: `place_outer` no lo respeta, y una ventana
+        // guardada mientras estaba minimizada (160x28) volvia a abrir de ese tamaño.
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let (width, height) = (width.max((MAIN_MIN.0 * scale) as u32), height.max((MAIN_MIN.1 * scale) as u32));
         place_outer(&w, None, Some((width, height)));
         if !place {
             let _ = w.center();
@@ -552,6 +566,9 @@ pub fn show_main(app: &AppHandle) {
     w.on_window_event(move |e| {
         let state = app2.state::<AppState>();
         let maximized = || app2.get_webview_window("main").and_then(|w| w.is_maximized().ok()).unwrap_or(false);
+        // Minimizada, Windows la manda a -32000,-32000 con 160x28: eso no se guarda, o la
+        // proxima vez abre asi.
+        let minimized = || app2.get_webview_window("main").and_then(|w| w.is_minimized().ok()).unwrap_or(false);
         match e {
             WindowEvent::CloseRequested { .. } => {
                 let to_tray = state.settings.lock().unwrap().behavior.close_to_tray;
@@ -566,6 +583,9 @@ pub fn show_main(app: &AppHandle) {
                 }
             }
             WindowEvent::Moved(p) => {
+                if minimized() || p.x <= -32000 || p.y <= -32000 {
+                    return;
+                }
                 let mut prev = before_move.lock().unwrap();
                 if maximized() {
                     *prev = None;
@@ -577,6 +597,11 @@ pub fn show_main(app: &AppHandle) {
                 (b.x, b.y) = (p.x, p.y);
             }
             WindowEvent::Resized(size) => {
+                // Al minimizarse no se movio de verdad (Moved ya no la anoto): queda todo
+                // como estaba.
+                if minimized() {
+                    return;
+                }
                 let max = maximized();
                 let prev = before_move.lock().unwrap().take();
                 // El de afuera, como se restaura (ver `place_outer`).
@@ -1131,6 +1156,7 @@ pub fn run() {
             queue_action,
             settings_set,
             audio_devices,
+            alert_sound,
             yt_search,
             yt_inspect,
             yt_prepare,
