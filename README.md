@@ -4,111 +4,111 @@
 
 <img width="1919" height="1130" alt="image" src="https://github.com/user-attachments/assets/8663b5e9-3b7b-46bb-8735-a18497115f2c" />
 
-Reproductor de música para Windows: liviano, queda en la bandeja y sigue sonando con la
-ventana cerrada.
+Music player for Windows: lightweight, sits in the tray and keeps playing with the
+window closed.
 
-- **Biblioteca local:** varias carpetas fuente, búsqueda, orden y un índice A-Z.
-- **Cola de verdad:** el contexto (carpeta, todas las canciones) y lo que encolás a mano
-  son cosas distintas; lo encolado suena antes y después se retoma el contexto.
-- **YouTube:** buscar y escuchar sin bajar, o pegar un link (Ctrl V en cualquier lado, o
-  arrastrarlo a la ventana) y bajarlo como MP3 con título, artista y tapa cuadrada.
-  Sirven también las playlists y los links de SoundCloud o Bandcamp. Las descargas siguen
-  con la ventana cerrada: el ícono de la bandeja muestra el avance y, si "cerrar a la
-  bandeja" está apagado, la app sale sola cuando terminan.
-- **Listas:** se arman en Haze (clic derecho → Agregar a lista) y no copian archivos: la
-  lista solo dice qué canciones son. Son por usuario y viven en el server de casa, con una
-  copia en cada aparato para usarlas sin conexión.
-- **Sincronizar con el server de casa:** al abrir, cada 2 horas o con "Sincronizar ahora",
-  la PC y el celu bajan lo que les falta, suben lo nuevo y juntan las listas. Solo en la red
-  de casa y sin borrar nunca un archivo. "Dar de baja" una canción la oculta en todos los
-  aparatos sin borrarla; se restaura en Ajustes.
-- **Carpetas favoritas:** son los destinos de descarga y los accesos de la barra lateral.
-- **Mini reproductor:** una ventanita fija, siempre arriba.
-- **Home Assistant por MQTT:** las entidades aparecen solas (estado, canción, tapa, botones,
-  volumen, aleatorio, repetir y "reproducir carpeta").
-- **Teclas multimedia** y el panel de medios de Windows.
-- **Temas y paletas:** los mismos de Ethereon (Default, Warp, Poolsuite FM, Haze, Athanor y
-  Neovim), cada uno con sus paletas. El fondo puede ser el del tema, vidrio, una imagen o un
-  color. Los temas están en `packages/ui/src/themes.css` y las paletas en
-  `packages/ui/scripts/palettes.py`, que genera `palettes.css` y `palettes.gen.ts`.
+- **Local library:** multiple source folders, search, sorting and an A-Z index.
+- **A real queue:** the context (a folder, all songs) and what you queue by hand
+  are separate things; queued songs play first and then the context resumes.
+- **YouTube:** search and listen without downloading, or paste a link (Ctrl V anywhere, or
+  drag it onto the window) and download it as MP3 with title, artist and a square cover.
+  Playlists and SoundCloud or Bandcamp links work too. Downloads keep going
+  with the window closed: the tray icon shows the progress and, if "cerrar a la
+  bandeja" (close to tray) is off, the app quits on its own when they finish.
+- **Playlists:** built in Haze (right click → "Agregar a lista", i.e. Add to playlist) and they don't copy files: the
+  playlist only says which songs are in it. They are per user and live on the home server, with a
+  copy on each device to use them offline.
+- **Sync with the home server:** on launch, every 2 hours or with "Sincronizar ahora" (Sync now),
+  the PC and the phone download what they're missing, upload what's new and merge the playlists. Only on the home
+  network and without ever deleting a file. "Dar de baja" (Remove) on a song hides it on every
+  device without deleting it; it can be restored in Ajustes (Settings).
+- **Favorite folders:** they are the download destinations and the sidebar shortcuts.
+- **Mini player:** a small pinned window, always on top.
+- **Home Assistant over MQTT:** the entities show up on their own (state, song, cover, buttons,
+  volume, shuffle, repeat and "reproducir carpeta" (play folder)).
+- **Media keys** and the Windows media panel.
+- **Themes and palettes:** the same ones as Ethereon (Default, Warp, Poolsuite FM, Haze, Athanor and
+  Neovim), each with its palettes. The background can be the theme's, glass, an image or a
+  color. The themes are in `packages/ui/src/themes.css` and the palettes in
+  `packages/ui/scripts/palettes.py`, which generates `palettes.css` and `palettes.gen.ts`.
 
-## Cómo está hecho
+## How it's built
 
-Es un monorepo con dos apps y un bot de Discord:
+It's a monorepo with two apps and a Discord bot:
 
-| Carpeta | Qué es |
+| Folder | What it is |
 |---|---|
-| `apps/desktop/` | La app de Windows. |
-| `apps/mobile/` | La app de Android. El plan y lo que falta están en [docs/mobile.md](docs/mobile.md). |
-| `apps/server/` | Corre en Docker en el server: la biblioteca para la tele y el bot de Discord (`/play` en el canal de voz). El compose está en `docker-images/haze-bot`. |
-| `apps/tizen/` | La app de las teles Samsung: la música sale del server y suena en la tele. Ver [docs/tizen.md](docs/tizen.md). |
-| `crates/haze-core/` | Cola, ajustes y reproductor, sin Tauri ni mpv. Lo comparten las dos apps. |
-| `plugins/haze-player/` | Plugin de Tauri en Kotlin: Media3/ExoPlayer y MediaStore para Android. |
-| `packages/ui/` | Tipos, formato, temas, paletas y fuentes que usan las dos interfaces. |
-| `assets/` | Fuente del ícono. |
+| `apps/desktop/` | The Windows app. |
+| `apps/mobile/` | The Android app. The plan and what's left are in [docs/mobile.md](docs/mobile.md). |
+| `apps/server/` | Runs in Docker on the server: the library for the TV and the Discord bot (`/play` in the voice channel). The compose file is in `docker-images/haze-bot`. |
+| `apps/tizen/` | The app for Samsung TVs: the music comes from the server and plays on the TV. See [docs/tizen.md](docs/tizen.md). |
+| `crates/haze-core/` | Queue, settings and player, without Tauri or mpv. Shared by both apps. |
+| `plugins/haze-player/` | Tauri plugin in Kotlin: Media3/ExoPlayer and MediaStore for Android. |
+| `packages/ui/` | Types, formatting, themes, palettes and fonts used by both UIs. |
+| `assets/` | Icon source. |
 
-Dentro de `apps/desktop/`:
+Inside `apps/desktop/`:
 
-| Parte | Qué hace |
+| Part | What it does |
 |---|---|
-| `src-tauri/` (Rust, Tauri 2) | Biblioteca, cola, reproductor, YouTube, MQTT, bandeja. Es lo único que queda vivo de fondo. |
-| `mpv` | Motor de audio, en un proceso aparte manejado por su IPC. Reproduce cualquier formato y streams. |
-| `yt-dlp` + `deno` + `ffmpeg` | Buscar y bajar de YouTube. |
-| `src/` (Svelte 5) | La interfaz. Al cerrar la ventana se destruye el WebView entero, por eso de fondo pesa poco. |
+| `src-tauri/` (Rust, Tauri 2) | Library, queue, player, YouTube, MQTT, tray. It's the only thing left alive in the background. |
+| `mpv` | Audio engine, in a separate process driven through its IPC. Plays any format and streams. |
+| `yt-dlp` + `deno` + `ffmpeg` | Searching and downloading from YouTube. |
+| `src/` (Svelte 5) | The UI. Closing the window destroys the whole WebView, which is why it's light in the background. |
 
-Los programas externos no vienen en el instalador: se bajan solos a
-`%LOCALAPPDATA%\app.haze.player\bin` la primera vez que hacen falta. yt-dlp se
-actualiza solo cada tres días, porque YouTube cambia seguido.
+The external programs don't ship with the installer: they download themselves to
+`%LOCALAPPDATA%\app.haze.player\bin` the first time they're needed. yt-dlp
+updates itself every three days, because YouTube changes often.
 
-## Desarrollo
+## Development
 
-Requiere Rust (con las Build Tools de Visual Studio) y Node 24.
+Requires Rust (with the Visual Studio Build Tools) and Node 24.
 
-Todo se corre desde la raíz:
+Everything runs from the root:
 
 ```
 npm install
-npm run dev            # la app de escritorio con recarga en vivo
-npm run check          # tipos
+npm run dev            # the desktop app with live reload
+npm run check          # types
 cargo test
 ```
 
-Para Android, ver [apps/mobile/README.md](apps/mobile/README.md).
+For Android, see [apps/mobile/README.md](apps/mobile/README.md).
 
-Para regenerar los íconos después de cambiar `assets/icon.svg`:
+To regenerate the icons after changing `assets/icon.svg`:
 
 ```
 cd apps/desktop
 npx tauri icon ../../assets/icon.svg
 ```
 
-Ese comando también genera íconos de Android, iOS y la Store de Windows: de
-`src-tauri/icons/` se conservan solo los que lista `tauri.conf.json`.
+That command also generates Android, iOS and Windows Store icons: from
+`src-tauri/icons/` only the ones listed in `tauri.conf.json` are kept.
 
-Para depurar sin pantalla (por ejemplo, desde un servicio):
+To debug headless (for example, from a service):
 
-- `HAZE_DEVTOOLS_PORT=9333` abre el protocolo de DevTools del WebView en ese puerto.
-- `HAZE_MPV_ARGS="--ao=null"` le pasa argumentos extra a mpv (sirve para probar sin
-  parlantes).
+- `HAZE_DEVTOOLS_PORT=9333` opens the WebView's DevTools protocol on that port.
+- `HAZE_MPV_ARGS="--ao=null"` passes extra arguments to mpv (useful for testing without
+  speakers).
 
-## Publicar una versión
+## Publishing a version
 
 ```
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-El tag compila las dos apps y cada Release trae el instalador de Windows y el APK de
-Android (la firma del APK y sus secrets están en [docs/mobile.md](docs/mobile.md#publicar)).
-Las dos se actualizan solas.
+The tag builds both apps and each Release ships the Windows installer and the Android
+APK (APK signing and its secrets are in [docs/mobile.md](docs/mobile.md#publishing)).
+Both update themselves.
 
-Cada app tiene su workflow (`desktop.yml` y `android.yml`) y cada uno corre solo si el
-push toca algo que le afecta. `Android` deja un APK de debug como artefacto.
+Each app has its own workflow (`desktop.yml` and `android.yml`) and each one only runs if the
+push touches something that affects it. `Android` leaves a debug APK as an artifact.
 
-## Datos
+## Data
 
-- Ajustes: `%APPDATA%\app.haze.player\settings.json`. La clave de MQTT queda ahí en
-  texto plano.
-- Cache de la biblioteca y sesión: `%LOCALAPPDATA%\app.haze.player\`.
-- Listas y bajas (la copia de esta PC): `%LOCALAPPDATA%\app.haze.player\userdata.json`. Las del
-  server están en `DATA_DIR/users/<usuario>.json` (ver `apps/server/src/web.rs`).
+- Settings: `%APPDATA%\app.haze.player\settings.json`. The MQTT password is stored there in
+  plain text.
+- Library cache and session: `%LOCALAPPDATA%\app.haze.player\`.
+- Playlists and removals (this PC's copy): `%LOCALAPPDATA%\app.haze.player\userdata.json`. The
+  server's are in `DATA_DIR/users/<usuario>.json` (see `apps/server/src/web.rs`).

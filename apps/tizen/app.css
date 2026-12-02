@@ -2,7 +2,7 @@
    aire. Colores del tema Haze (packages/ui/src/themes.css) y, encima, el color de la tapa
    que suena (--tint, lo calcula app.js).
 
-   La tele rasteriza por CPU (docs/tizen.md, "Rendimiento"): nada de backdrop-filter, el
+   La tele rasteriza por CPU (docs/tizen.md, "Performance"): nada de backdrop-filter, el
    desenfoque del fondo se dibuja una vez por tema, lo que se mueve todo el tiempo (el disco,
    el brillo) es transform/opacity sobre su propia capa, y el foco no se anima. */
 

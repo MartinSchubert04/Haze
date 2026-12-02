@@ -1,49 +1,49 @@
-# Bot de Discord
+# Discord bot
 
-Haze de escritorio puede llevar un bot que entra al canal de voz donde estés y pone lo
-mismo que suena en Haze. Los demás del canal suman temas a la misma cola con `/play`.
+Desktop Haze can run a bot that joins the voice channel you're in and plays the
+same thing that's playing in Haze. Others in the channel add songs to the same queue with `/play`.
 
-Apagado no usa nada: no hay conexión ni tareas. Prendido y sin canal, es una sola
-conexión a Discord. El audio solo se arma con el bot dentro de un canal.
+When off it uses nothing: no connection, no tasks. On and not in a channel, it's a single
+connection to Discord. Audio is only set up with the bot inside a channel.
 
-## Crear el bot (una vez)
+## Creating the bot (once)
 
-1. Entrá a <https://discord.com/developers/applications> → **New Application** → ponele
-   un nombre (por ejemplo "Haze").
-2. **Bot** → **Reset Token** → copiá el token. No hace falta prender ningún "Privileged
+1. Go to <https://discord.com/developers/applications> → **New Application** → give it
+   a name (for example "Haze").
+2. **Bot** → **Reset Token** → copy the token. You don't need to turn on any "Privileged
    Gateway Intent".
-3. En Haze: **Ajustes → Discord** → pegá el token → **Guardar** → prendé **Prender el bot**.
-4. Cuando diga "Conectado", tocá **Sumar a un servidor** y elegí el servidor.
+3. In Haze: **Ajustes → Discord** (Settings → Discord) → paste the token → **Guardar** (Save) → turn on **Prender el bot** (Turn on the bot).
+4. When it says "Conectado" (Connected), tap **Sumar a un servidor** (Add to a server) and pick the server.
 
-El bot sigue al dueño de la aplicación (la cuenta que la creó): cuando entrás a un
-canal de voz de ese servidor, entra; cuando te vas, se va.
+The bot follows the application's owner (the account that created it): when you join a
+voice channel on that server, it joins; when you leave, it leaves.
 
-## Comandos
+## Commands
 
-Solo funcionan para quien está en el mismo canal de voz que el bot.
+They only work for whoever is in the same voice channel as the bot.
 
-| Comando | Qué hace |
+| Command | What it does |
 | --- | --- |
-| `/play <búsqueda o link>` | Busca en YouTube (o abre el link, también playlists) y lo suma a la cola |
-| `/subir <archivo>` | Suma un archivo de audio propio |
-| `/saltar` | Pasa al tema siguiente |
-| `/pausa` | Pausa o sigue |
-| `/cola` | Lo que viene |
-| `/sonando` | Qué está sonando |
+| `/play <búsqueda o link>` | Searches YouTube (or opens the link, playlists too) and adds it to the queue |
+| `/subir <archivo>` | Adds your own audio file |
+| `/saltar` | Skips to the next song |
+| `/pausa` | Pauses or resumes |
+| `/cola` | What's coming up |
+| `/sonando` | What's playing |
 
-## Cómo funciona
+## How it works
 
-- El motor de la PC (mpv) sigue mandando: el tiempo, el fin de cada tema y la cola salen
-  de ahí. El bot repite cada orden (cargar, pausa, adelantar, volumen) en el canal.
-- Con **Silenciar la PC** prendido, mientras el bot está en un canal los parlantes de la
-  PC quedan en 0 y se escucha por Discord, sin eco.
-- Archivos locales: los lee directo. YouTube y otros sitios: yt-dlp resuelve el audio
-  (el mismo yt-dlp y deno de la app). Adjuntos de Discord: por HTTP.
-- Los bots no pueden entrar a llamadas por mensaje directo ni a grupos: solo servidores.
-- Un bot está en un solo canal por servidor; como sigue a una sola persona, no hay choques.
+- The PC's engine (mpv) stays in charge: the time, the end of each song and the queue come
+  from there. The bot repeats every command (load, pause, seek, volume) in the channel.
+- With **Silenciar la PC** (Mute the PC) on, while the bot is in a channel the PC's speakers
+  stay at 0 and you hear it through Discord, with no echo.
+- Local files: it reads them directly. YouTube and other sites: yt-dlp resolves the audio
+  (the same yt-dlp and deno as the app). Discord attachments: over HTTP.
+- Bots can't join direct message calls or group calls: only servers.
+- A bot is in only one channel per server; since it follows a single person, there are no clashes.
 
-## Compilar
+## Building
 
-Opus (el códec de voz) se compila desde la fuente que trae `libopus_sys` y necesita
-CMake. `.cargo/config.toml` corrige dónde lo instala en Windows (ver
+Opus (the voice codec) is built from the source bundled with `libopus_sys` and needs
+CMake. `.cargo/config.toml` fixes where it gets installed on Windows (see
 `.cargo/opus-install.cmake`).
