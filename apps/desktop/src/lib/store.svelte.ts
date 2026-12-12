@@ -83,53 +83,101 @@ class Store {
   private toastId = 0;
 
   async init() {
-    const b = await api.bootstrap();
-    this.settings = b.settings;
-    this.library = b.songs;
-    this.userdata = b.userdata;
-    this.sync = b.sync;
-    this.player = b.state;
-    this.setPosition(b.position);
-    this.scanning = b.scanning;
-    this.haStatus = b.haStatus;
-    this.discord = b.discord;
-    this.downloads = b.downloads;
-    this.update = b.update;
-    this.version = b.version;
-    this.engineReady = b.engine;
-    this.ready = true;
+    // Primero se escucha y despues se pide el estado: al reves, lo que Rust avisaba en el
+    // medio (la biblioteca que termino de leerse) se perdia y quedaba "buscando musica".
+    // Lo que llega por evento antes que el estado es mas nuevo: eso no se pisa.
+    const fresh = new Set<string>();
+    const got = (key: string) => !this.ready && fresh.add(key);
+    /** Temas sueltos que entraron antes del estado: se suman despues de la biblioteca. */
+    const added: Song[] = [];
+    const addSong = (s: Song) => (this.library = [...this.library.filter((x) => x.id !== s.id), s]);
+    await Promise.all([
+      listen<PlayerState>("player://state", (e) => {
+        got("player");
+        const prevErr = this.player.error;
+        this.player = e.payload;
+        this.setPosition(e.payload.position);
+        if (e.payload.error && e.payload.error !== prevErr) this.toast(e.payload.error, "error");
+      }),
+      listen<{ position: number; duration: number }>("player://position", (e) => {
+        got("player");
+        this.setPosition(e.payload.position);
+      }),
+      listen<Song[]>("library://changed", (e) => {
+        got("library");
+        added.length = 0;
+        this.library = e.payload;
+      }),
+      listen<Song>("library://added", (e) => {
+        if (!this.ready) added.push(e.payload);
+        addSong(e.payload);
+      }),
+      listen<UserData>("userdata://changed", (e) => {
+        got("userdata");
+        this.userdata = e.payload;
+      }),
+      listen<SyncReport>("sync://status", (e) => {
+        got("sync");
+        this.sync = e.payload;
+        if (e.payload.status !== "running") this.syncProgress = null;
+      }),
+      listen<{ done: number; total: number }>("sync://progress", (e) => (this.syncProgress = e.payload)),
+      listen<boolean>("library://scanning", (e) => {
+        got("scanning");
+        this.scanning = e.payload;
+      }),
+      listen<Settings>("settings://changed", (e) => {
+        got("settings");
+        this.settings = e.payload;
+      }),
+      listen<string>("ha://status", (e) => {
+        got("ha");
+        this.haStatus = e.payload;
+      }),
+      listen<DiscordStatus>("discord://status", (e) => {
+        got("discord");
+        this.discord = e.payload;
+      }),
+      listen<DownloadJob[]>("downloads://changed", (e) => {
+        got("downloads");
+        this.downloads = e.payload;
+      }),
+      listen<string>("downloads://done", (e) => this.toast(`Listo: ${e.payload}`)),
+      listen<{ tool: string; progress: number }>("tools://progress", (e) => {
+        this.toolProgress = e.payload.progress >= 1 ? null : e.payload;
+      }),
+      listen<string>("app://error", (e) => this.toast(e.payload, "error")),
+      listen("app://ready", () => {
+        got("engine");
+        this.engineReady = true;
+      }),
+      listen<UpdateInfo | null>("update://status", (e) => {
+        got("update");
+        this.update = e.payload;
+      }),
+      listen<string[]>("shortcuts://taken", (e) => this.toast(`Otro programa ya usa ${e.payload.map(prettyShortcut).join(", ")}`, "error")),
+    ]);
 
-    listen<PlayerState>("player://state", (e) => {
-      const prevErr = this.player.error;
-      this.player = e.payload;
-      this.setPosition(e.payload.position);
-      if (e.payload.error && e.payload.error !== prevErr) this.toast(e.payload.error, "error");
-    });
-    listen<{ position: number; duration: number }>("player://position", (e) => this.setPosition(e.payload.position));
-    listen<Song[]>("library://changed", (e) => (this.library = e.payload));
-    listen<Song>("library://added", (e) => {
-      const s = e.payload;
-      this.library = [...this.library.filter((x) => x.id !== s.id), s];
-    });
-    listen<UserData>("userdata://changed", (e) => (this.userdata = e.payload));
-    listen<SyncReport>("sync://status", (e) => {
-      this.sync = e.payload;
-      if (e.payload.status !== "running") this.syncProgress = null;
-    });
-    listen<{ done: number; total: number }>("sync://progress", (e) => (this.syncProgress = e.payload));
-    listen<boolean>("library://scanning", (e) => (this.scanning = e.payload));
-    listen<Settings>("settings://changed", (e) => (this.settings = e.payload));
-    listen<string>("ha://status", (e) => (this.haStatus = e.payload));
-    listen<DiscordStatus>("discord://status", (e) => (this.discord = e.payload));
-    listen<DownloadJob[]>("downloads://changed", (e) => (this.downloads = e.payload));
-    listen<string>("downloads://done", (e) => this.toast(`Listo: ${e.payload}`));
-    listen<{ tool: string; progress: number }>("tools://progress", (e) => {
-      this.toolProgress = e.payload.progress >= 1 ? null : e.payload;
-    });
-    listen<string>("app://error", (e) => this.toast(e.payload, "error"));
-    listen("app://ready", () => (this.engineReady = true));
-    listen<UpdateInfo | null>("update://status", (e) => (this.update = e.payload));
-    listen<string[]>("shortcuts://taken", (e) => this.toast(`Otro programa ya usa ${e.payload.map(prettyShortcut).join(", ")}`, "error"));
+    const b = await api.bootstrap();
+    this.version = b.version;
+    if (!fresh.has("settings")) this.settings = b.settings;
+    if (!fresh.has("library")) {
+      this.library = b.songs;
+      added.forEach(addSong);
+    }
+    if (!fresh.has("userdata")) this.userdata = b.userdata;
+    if (!fresh.has("sync")) this.sync = b.sync;
+    if (!fresh.has("player")) {
+      this.player = b.state;
+      this.setPosition(b.position);
+    }
+    if (!fresh.has("scanning")) this.scanning = b.scanning;
+    if (!fresh.has("ha")) this.haStatus = b.haStatus;
+    if (!fresh.has("discord")) this.discord = b.discord;
+    if (!fresh.has("downloads")) this.downloads = b.downloads;
+    if (!fresh.has("update")) this.update = b.update;
+    if (!fresh.has("engine")) this.engineReady = b.engine;
+    this.ready = true;
 
     setInterval(() => this.tick(), 250);
   }

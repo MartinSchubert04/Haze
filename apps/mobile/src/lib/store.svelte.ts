@@ -99,59 +99,93 @@ class Store {
   private toastId = 0;
 
   async init() {
+    // Primero se escucha y despues se pide el estado. Al reves, lo que Rust avisaba en el
+    // medio se perdia: al abrir (mas que nada recien actualizada) la biblioteca terminaba
+    // de leerse justo ahi y quedaba "Looking for music…" con la lista vacia hasta que el
+    // sync bajaba algo y la volvia a leer. Lo que llega por evento antes que el estado es
+    // mas nuevo que lo que trae `bootstrap`: eso no se pisa.
+    const fresh = new Set<string>();
+    const got = (key: string) => !this.ready && fresh.add(key);
+    await Promise.all([
+      listen<PlayerState>("player://state", (e) => {
+        got("player");
+        const prevErr = this.player.error;
+        this.player = e.payload;
+        this.setPosition(e.payload.position);
+        if (e.payload.error && e.payload.error !== prevErr) this.toast(e.payload.error, "error");
+      }),
+      listen<{ position: number; duration: number }>("player://position", (e) => {
+        got("player");
+        this.setPosition(e.payload.position);
+      }),
+      listen<Song[]>("library://changed", (e) => {
+        got("library");
+        this.library = e.payload;
+      }),
+      listen<UserData>("userdata://changed", (e) => {
+        got("userdata");
+        this.userdata = e.payload;
+      }),
+      listen<SyncReport>("sync://status", (e) => {
+        got("sync");
+        const was = this.syncReport.status;
+        this.syncReport = e.payload;
+        if (e.payload.status !== "running") this.syncProgress = null;
+        this.syncDone(e.payload, was);
+      }),
+      listen<{ done: number; total: number }>("sync://progress", (e) => (this.syncProgress = e.payload)),
+      listen<boolean>("library://scanning", (e) => {
+        got("scanning");
+        this.scanning = e.payload;
+      }),
+      listen<UpdateInfo | null>("update://status", (e) => {
+        got("update");
+        const was = this.update?.status;
+        this.update = e.payload;
+        if (this.updateToast !== null) this.followUpdate(e.payload);
+        else if (e.payload?.status === "ready" && was !== "ready") this.toast(readyText(e.payload.version));
+      }),
+      listen<DownloadJob[]>("downloads://changed", (e) => {
+        got("downloads");
+        // Una descarga que acaba de fallar: se avisa, no solo en la lista de YouTube.
+        const before = new Map(this.downloads.map((d) => [d.id, d]));
+        for (const d of e.payload) {
+          if (d.error && !before.get(d.id)?.error) this.toast(`Couldn't download ${d.title}: ${d.error}`, "error");
+        }
+        this.downloads = e.payload;
+      }),
+      listen<string>("downloads://done", (e) => this.toast(`Downloaded: ${e.payload}`)),
+      listen<string>("ha://status", (e) => {
+        got("ha");
+        this.haStatus = e.payload;
+      }),
+      listen<string>("app://error", (e) => this.toast(e.payload, "error")),
+      listen<boolean>("app://ready", (e) => {
+        got("engine");
+        this.engineReady = true;
+        this.access = e.payload;
+      }),
+    ]);
+
     const b = await api.bootstrap();
     this.settings = b.settings;
-    this.library = b.songs;
-    this.userdata = b.userdata;
-    this.syncReport = b.sync;
-    this.player = b.state;
-    this.setPosition(b.position);
-    this.access = b.access || !b.ready;
-    this.scanning = b.scanning;
-    this.engineReady = b.ready;
     this.version = b.version;
-    this.haStatus = b.haStatus;
-    this.downloads = b.downloads;
-    this.update = b.update;
+    if (!fresh.has("library")) this.library = b.songs;
+    if (!fresh.has("userdata")) this.userdata = b.userdata;
+    if (!fresh.has("sync")) this.syncReport = b.sync;
+    if (!fresh.has("player")) {
+      this.player = b.state;
+      this.setPosition(b.position);
+    }
+    if (!fresh.has("engine")) {
+      this.access = b.access || !b.ready;
+      this.engineReady = b.ready;
+    }
+    if (!fresh.has("scanning")) this.scanning = b.scanning;
+    if (!fresh.has("ha")) this.haStatus = b.haStatus;
+    if (!fresh.has("downloads")) this.downloads = b.downloads;
+    if (!fresh.has("update")) this.update = b.update;
     this.ready = true;
-
-    listen<PlayerState>("player://state", (e) => {
-      const prevErr = this.player.error;
-      this.player = e.payload;
-      this.setPosition(e.payload.position);
-      if (e.payload.error && e.payload.error !== prevErr) this.toast(e.payload.error, "error");
-    });
-    listen<{ position: number; duration: number }>("player://position", (e) => this.setPosition(e.payload.position));
-    listen<Song[]>("library://changed", (e) => (this.library = e.payload));
-    listen<UserData>("userdata://changed", (e) => (this.userdata = e.payload));
-    listen<SyncReport>("sync://status", (e) => {
-      this.syncReport = e.payload;
-      if (e.payload.status !== "running") this.syncProgress = null;
-      this.syncDone(e.payload);
-    });
-    listen<{ done: number; total: number }>("sync://progress", (e) => (this.syncProgress = e.payload));
-    listen<boolean>("library://scanning", (e) => (this.scanning = e.payload));
-    listen<UpdateInfo | null>("update://status", (e) => {
-      const was = this.update?.status;
-      this.update = e.payload;
-      if (this.updateToast !== null) this.followUpdate(e.payload);
-      else if (e.payload?.status === "ready" && was !== "ready") this.toast(readyText(e.payload.version));
-    });
-    listen<DownloadJob[]>("downloads://changed", (e) => {
-      // Una descarga que acaba de fallar: se avisa, no solo en la lista de YouTube.
-      const before = new Map(this.downloads.map((d) => [d.id, d]));
-      for (const d of e.payload) {
-        if (d.error && !before.get(d.id)?.error) this.toast(`Couldn't download ${d.title}: ${d.error}`, "error");
-      }
-      this.downloads = e.payload;
-    });
-    listen<string>("downloads://done", (e) => this.toast(`Downloaded: ${e.payload}`));
-    listen<string>("ha://status", (e) => (this.haStatus = e.payload));
-    listen<string>("app://error", (e) => this.toast(e.payload, "error"));
-    listen<boolean>("app://ready", (e) => {
-      this.engineReady = true;
-      this.access = e.payload;
-    });
 
     // El boton "atras" de Android lo atiende MainActivity y pregunta aca: si no habia nada
     // que cerrar ni a donde volver, Haze se va al fondo. (No con onBackButtonPress de
@@ -385,10 +419,20 @@ class Store {
     }
   }
 
-  /** Al terminar una vuelta pedida desde el menu, el "Syncing…" pasa a decir como salio. */
-  private syncDone(r: SyncReport) {
+  /**
+   * Al terminar una vuelta pedida desde el menu, el "Syncing…" pasa a decir como salio. Las
+   * automaticas siguen calladas, salvo cuando trajeron temas nuevos: si no aparecian en la
+   * lista sin que se supiera de donde.
+   */
+  private syncDone(r: SyncReport, was: string) {
     const t = this.syncToast;
-    if (!t || r.status === "running") return;
+    if (r.status === "running") return;
+    if (!t) {
+      if (was === "running" && r.status === "ok" && r.downloaded > 0) {
+        this.toast(r.downloaded === 1 ? "1 new song from the server" : `${r.downloaded} new songs from the server`);
+      }
+      return;
+    }
     this.syncToast = null;
     let text: string;
     let kind: "info" | "error" = "info";
