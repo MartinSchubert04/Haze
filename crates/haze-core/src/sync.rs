@@ -126,6 +126,19 @@ pub fn base_url(server: &str) -> Option<String> {
     Some(if host.contains(':') { s } else { format!("{s}:{PORT}") })
 }
 
+/// Todas las direcciones del server, sin repetir. Se pueden poner varias separadas por
+/// comas (o espacios): la de la red de casa y la de Tailscale para fuera, y anda con la
+/// que conteste.
+pub fn servers(server: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for base in server.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter_map(base_url) {
+        if !out.contains(&base) {
+            out.push(base);
+        }
+    }
+    out
+}
+
 /// Nombre de usuario valido para el server: minusculas, numeros, `-` y `_`.
 pub fn clean_user(user: &str) -> String {
     let u: String = user
@@ -190,27 +203,40 @@ mod client {
         Some(Duration::from_secs(30 + size / (64 * 1024)))
     }
 
+    /// Si en `base` hay un server de Haze que contesta enseguida.
+    fn probe(base: &str) -> bool {
+        let v: Option<serde_json::Value> = agent(3, Some(30))
+            .get(format!("{base}/api/health"))
+            .config()
+            .timeout_global(Some(PROBE))
+            .build()
+            .call()
+            .ok()
+            .and_then(|mut r| r.body_mut().read_json().ok());
+        v.is_some_and(|v| v["app"] == "haze")
+    }
+
     impl Client {
         /// El server, si contesta: si no, este aparato no esta en casa. Casi siempre se usa
         /// Haze fuera de casa, asi que se pregunta una sola vez y por poco tiempo: en la
         /// red de casa contesta en milisegundos.
+        ///
+        /// `server` puede traer varias direcciones (ver [`servers`]): se prueban todas a la
+        /// vez y se usa la primera que contesta, asi que no tarda mas que con una.
         pub fn connect(server: &str, user: &str) -> Option<Client> {
-            let base = base_url(server)?;
-            let quick = agent(3, Some(30));
-            let v: serde_json::Value = quick
-                .get(format!("{base}/api/health"))
-                .config()
-                .timeout_global(Some(PROBE))
-                .build()
-                .call()
-                .ok()?
-                .body_mut()
-                .read_json()
-                .ok()?;
-            if v["app"] != "haze" {
-                return None;
+            let bases = servers(server);
+            let (tx, rx) = std::sync::mpsc::channel();
+            for base in bases {
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(probe(&base).then_some(base));
+                });
             }
-            Some(Client { quick, files: agent(5, None), base, user: clean_user(user) })
+            drop(tx);
+            // Termina con la primera que contesta, o cuando fallaron todas (cada una tiene
+            // el tope de PROBE).
+            let base = rx.iter().flatten().next()?;
+            Some(Client { quick: agent(3, Some(30)), files: agent(5, None), base, user: clean_user(user) })
         }
 
         /// Si el server sigue contestando (para cortar la vuelta si se fue la red).
@@ -444,10 +470,44 @@ mod tests {
         assert_eq!(base_url("192.168.0.100").unwrap(), "http://192.168.0.100:7790");
         assert_eq!(base_url("http://srv:8000/").unwrap(), "http://srv:8000");
         assert!(base_url(" ").is_none());
+        assert_eq!(servers("192.168.0.100"), ["http://192.168.0.100:7790"]);
+        assert_eq!(
+            servers(" 192.168.0.100, 100.64.0.7 ;http://srv:8000/,, 192.168.0.100 "),
+            ["http://192.168.0.100:7790", "http://100.64.0.7:7790", "http://srv:8000"]
+        );
+        assert!(servers(" , ").is_empty());
         assert_eq!(clean_user(" Martin "), "martin");
         assert_eq!(clean_user("../x"), "x");
         assert_eq!(clean_user(""), "default");
         assert_eq!(encode("All/Fito Páez - 11 Y 6.mp3"), "All/Fito%20P%C3%A1ez%20-%2011%20Y%206.mp3");
+    }
+
+    /// Con una direccion que no contesta y otra que si, se queda con la que contesta sin
+    /// esperar a que la otra se rinda.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn connects_to_whichever_answers_first() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = r#"{"app":"haze"}"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let started = std::time::Instant::now();
+        // 10.255.255.1 no existe: la conexion queda colgada hasta el tope.
+        let client = Client::connect(&format!("10.255.255.1, 127.0.0.1:{port}"), "x").expect("conecta");
+        assert!(started.elapsed() < PROBE, "espero a la que no contesta");
+        assert!(client.alive());
+        assert!(Client::connect("127.0.0.1:1", "x").is_none());
     }
 
     #[test]

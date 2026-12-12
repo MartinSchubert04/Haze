@@ -170,7 +170,8 @@ impl Default for Discord {
 #[serde(default, rename_all = "camelCase")]
 pub struct Sync {
     pub enabled: bool,
-    /// IP o URL del server en la red de casa ("192.168.0.100"; el puerto es 7790).
+    /// IP o URL del server ("192.168.0.100"; el puerto es 7790). Puede traer varias
+    /// separadas por comas (la de casa y la de Tailscale): ver `sync::servers`.
     pub server: String,
     /// De quien son las listas.
     pub user: String,

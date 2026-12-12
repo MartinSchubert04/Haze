@@ -259,7 +259,9 @@
         <input type="checkbox" checked={s.sync.enabled} onchange={(e) => setSync({ enabled: e.currentTarget.checked })} />
       </label>
       <div class="form" class:off={!s.sync.enabled}>
-        <label>Server<input type="text" bind:value={syncDraft.server} placeholder="192.168.0.100" /></label>
+        <label title="Se pueden poner varias separadas por comas (la red de casa, Tailscale): usa la que conteste primero."
+          >Server<input type="text" bind:value={syncDraft.server} placeholder="192.168.0.100, 100.64.0.1" /></label
+        >
         <label>Usuario<input type="text" bind:value={syncDraft.user} placeholder="default" autocomplete="off" /></label>
         <label class="wide">
           Carpeta que se sincroniza

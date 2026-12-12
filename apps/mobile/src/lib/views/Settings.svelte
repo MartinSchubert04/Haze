@@ -253,7 +253,16 @@
         <input type="checkbox" checked={s.sync.enabled} onchange={(e) => toggleSync(e.currentTarget.checked)} />
       </label>
       <div class="form" class:off={!s.sync.enabled}>
-        <label>Server<input type="text" inputmode="url" bind:value={syncDraft.server} placeholder="192.168.0.100" autocapitalize="off" /></label>
+        <label>
+          Server<input
+            type="text"
+            inputmode="url"
+            bind:value={syncDraft.server}
+            placeholder="192.168.0.100, 100.64.0.1"
+            autocapitalize="off"
+          />
+          <span class="hint">You can add several separated by commas (home network, Tailscale): it uses whichever answers first.</span>
+        </label>
         <label>
           User<input type="text" bind:value={syncDraft.user} placeholder="default" autocomplete="off" autocapitalize="off" />
           <span class="hint">Use the same one on the PC and the phone to share lists.</span>
