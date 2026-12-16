@@ -35,6 +35,10 @@ pub trait Engine: Send {
     /// Vuelve a buscar a donde mandar el audio (se conectaron los auriculares, Windows
     /// termino de levantar el audio...). Los motores que lo hacen solos no hacen nada.
     fn reopen_audio(&self) {}
+    /// Velocidad (1.0 normal), sin cambiar el tono. Escuchar juntos la mueve un poco
+    /// (±2%) para alcanzar a los demas sin saltar, que se escucha como un corte. Tiene
+    /// que valer tambien para lo que se cargue despues.
+    fn set_speed(&self, _speed: f64) {}
 }
 
 /// Lo que hizo quien usa este Haze sobre un tema de la sala ([`crate::together`]). Son
@@ -158,6 +162,8 @@ pub struct Player {
     quiet: bool,
     /// Cuando se supo `position` (para estimarla entre un aviso del motor y el otro).
     position_at: Instant,
+    /// La velocidad que se le pidio al motor (ver [`Engine::set_speed`]).
+    speed: f64,
 }
 
 pub type SharedPlayer = Arc<Mutex<Player>>;
@@ -199,6 +205,7 @@ impl Player {
                 own: None,
                 quiet: false,
                 position_at: Instant::now(),
+                speed: 1.0,
             },
             rx,
         )
@@ -226,7 +233,7 @@ impl Player {
     /// si esta sonando (Android la manda dos veces por segundo).
     pub fn live_position(&self) -> f64 {
         if self.state.playing && !self.state.buffering {
-            self.position + self.position_at.elapsed().as_secs_f64()
+            self.position + self.position_at.elapsed().as_secs_f64() * self.speed
         } else {
             self.position
         }
@@ -284,6 +291,7 @@ impl Player {
 
     /// Carga en el motor la entrada actual de la cola.
     fn load_current(&mut self, start: f64) {
+        self.set_speed(1.0);
         if self.shared {
             self.emit(Action::Left);
             self.shared = false;
@@ -587,6 +595,10 @@ impl Player {
                 if self.state.song.is_some() && self.state.playing == p {
                     self.state.playing = !p;
                     self.publish();
+                    // Pausado desde afuera de la app (la notificacion, los auriculares, una
+                    // llamada): tambien es de la persona. Lo que pidio la sala ya dejo el
+                    // estado asi, y no llega aca.
+                    self.emit(Action::Playing(!p));
                 }
             }
             EngineEvent::Buffering(b) => {
@@ -680,7 +692,29 @@ impl Player {
     /// apagarlo, lo que sonaba de la sala sigue hasta que termina y despues vuelve lo de
     /// aca.
     pub fn set_together(&mut self, send: Option<Box<dyn Fn(Action) + Send>>) {
+        if send.is_none() {
+            self.set_speed(1.0);
+        }
         self.together = send;
+    }
+
+    /// Cambia la velocidad un poco para alcanzar a la sala (ver [`Engine::set_speed`]).
+    pub fn set_speed(&mut self, speed: f64) {
+        let speed = speed.clamp(0.9, 1.1);
+        if (speed - self.speed).abs() < 0.0005 {
+            return;
+        }
+        // Lo que sono hasta aca fue a la velocidad de antes.
+        self.position = self.live_position();
+        self.position_at = Instant::now();
+        self.speed = speed;
+        if let Some(e) = &self.engine {
+            e.set_speed(speed);
+        }
+    }
+
+    pub fn speed(&self) -> f64 {
+        self.speed
     }
 
     /// Lo que suena es de la sala.
@@ -691,6 +725,7 @@ impl Player {
     /// Suena un tema de la sala, sin tocar la cola de aca (se vuelve con
     /// [`Player::leave_shared`]).
     pub fn play_shared(&mut self, song: Arc<Song>, position: f64, playing: bool) {
+        self.set_speed(1.0);
         if !self.shared {
             self.own = Some((self.live_position(), self.state.playing));
         }

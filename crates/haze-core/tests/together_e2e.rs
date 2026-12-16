@@ -53,10 +53,10 @@ impl Host for Fake {
     fn local(&self, key: u64) -> Option<Song> {
         self.songs.iter().find(|s| s.file_key() == key).cloned()
     }
-    fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64)> {
+    fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64, String)> {
         let f = std::fs::File::open(&song.path).ok()?;
         let n = f.metadata().ok()?.len();
-        Some((Box::new(f), n))
+        Some((Box::new(f), n, "mp3".into()))
     }
     fn status(&self, status: &Status) {
         *self.status.lock().unwrap() = status.clone();
@@ -200,6 +200,7 @@ fn two_players_listen_together() {
 struct Sim(Arc<Mutex<SimState>>);
 
 struct SimState {
+    speed: f64,
     base: f64,
     at: Instant,
     paused: bool,
@@ -211,14 +212,14 @@ const LAG: Duration = Duration::from_millis(800);
 
 impl Sim {
     fn new() -> Self {
-        Sim(Arc::new(Mutex::new(SimState { base: 0.0, at: Instant::now(), paused: true, loaded: true, log: Vec::new() })))
+        Sim(Arc::new(Mutex::new(SimState { speed: 1.0, base: 0.0, at: Instant::now(), paused: true, loaded: true, log: Vec::new() })))
     }
     fn position(s: &SimState) -> f64 {
         if s.paused {
             return s.base;
         }
         let since = s.at.elapsed().saturating_sub(LAG);
-        s.base + since.as_secs_f64()
+        s.base + since.as_secs_f64() * s.speed
     }
     fn count(&self, what: &str) -> usize {
         self.0.lock().unwrap().log.iter().filter(|l| l.starts_with(what)).count()
@@ -245,6 +246,15 @@ impl Engine for Sim {
     }
     fn set_volume(&self, _: f64) {}
     fn stop(&self) {}
+    fn set_speed(&self, speed: f64) {
+        let mut s = self.0.lock().unwrap();
+        // Lo que sono hasta aca, a la velocidad de antes (sin el corte de un salto).
+        let pos = Sim::position(&s);
+        s.base = pos;
+        s.at = Instant::now() - LAG;
+        s.speed = speed;
+        s.log.push(format!("speed {speed:.4}"));
+    }
 }
 
 /// Avisa la posicion dos veces por segundo, como la app de Android.
@@ -316,14 +326,43 @@ fn a_slow_engine_is_not_corrected_over_and_over() {
     // Con otro.
     let b = together::start(&server, "Otro", pb.clone(), Fake { songs: vec![], status: sb.clone() });
     wait("B carga", || b_sim.count("load") == 1);
+    std::thread::sleep(Duration::from_secs(15));
+    let gap = |a: &Sim, b: &Sim| {
+        let (a, b) = (a.0.lock().unwrap(), b.0.lock().unwrap());
+        Sim::position(&a) - Sim::position(&b)
+    };
+    let joined = gap(&a_sim, &b_sim);
+    let seeks = a_sim.count("seek") + b_sim.count("seek");
+
+    // B se atrasa 0.3 s (un tiron de la red): lo alcanza apurando, sin saltar.
+    {
+        let mut s = b_sim.0.lock().unwrap();
+        s.base -= 0.3;
+    }
     std::thread::sleep(Duration::from_secs(20));
     let (a_seeks, b_seeks) = (a_sim.count("seek") - alone, b_sim.count("seek"));
+    let drift = gap(&a_sim, &b_sim);
+    let speeds = b_sim.count("speed");
+
+    // B pausa desde la notificacion (el motor solo): A tambien, en el mismo segundo.
+    b_sim.set_paused(true);
+    pb.blocking_lock().on_event(haze_core::player::EngineEvent::Paused(true));
+    wait("A pausa", || a_sim.count("pause true") > 0);
+    std::thread::sleep(Duration::from_millis(500));
+    let paused = gap(&a_sim, &b_sim);
+    eprintln!("al entrar A-B {joined:.3} s ({seeks} saltos); despues del tiron {drift:.3} s con {speeds} cambios de velocidad; en pausa {paused:.3} s");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let debug: serde_json::Value = ureq::get(format!("{}/together/debug", together::servers(&server)[0])).call().unwrap().body_mut().read_json().unwrap();
     eprintln!("solo: {alone} saltos; juntos: A {a_seeks}, B {b_seeks}");
     eprintln!("A: {:?}", a_sim.0.lock().unwrap().log);
     eprintln!("B: {:?}", b_sim.0.lock().unwrap().log);
+    eprintln!("debug: {debug}");
     a.stop();
     b.stop();
-    assert!(alone <= 1, "solo en la sala salto {alone} veces");
-    assert!(a_seeks <= 1 && b_seeks <= 2, "juntos saltaron A {a_seeks}, B {b_seeks}");
+    assert_eq!(alone, 0, "solo en la sala salto");
+    assert!(a_seeks == 0 && b_seeks <= 1, "juntos saltaron A {a_seeks}, B {b_seeks}");
+    assert!(joined.abs() < 0.06, "al entrar, A y B separados {joined:.3} s");
+    assert!(drift.abs() < 0.06, "despues del tiron, A y B separados {drift:.3} s");
+    assert!(speeds <= 4, "{speeds} cambios de velocidad");
+    assert!(paused.abs() < 0.06, "en pausa, A y B separados {paused:.3} s");
 }

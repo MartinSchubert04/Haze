@@ -36,10 +36,15 @@ impl Host for Desktop {
         lib.songs.iter().find(|s| s.file_key() == key).map(|s| (**s).clone())
     }
 
-    fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64)> {
+    fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64, String)> {
         let f = std::fs::File::open(&song.path).ok()?;
         let size = f.metadata().ok()?.len();
-        Some((Box::new(f), size))
+        let ext = std::path::Path::new(&song.path).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        Some((Box::new(f), size, ext))
+    }
+
+    fn version(&self) -> String {
+        format!("pc {}", self.0.package_info().version)
     }
 
     fn status(&self, status: &Status) {

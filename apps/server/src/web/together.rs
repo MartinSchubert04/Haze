@@ -1,6 +1,9 @@
 //! Escuchar juntos (`haze_core::together`): la sala y el audio, en su propio puerto.
 //!
 //! - `GET /together/health`              que es una sala de Haze
+//! - `GET /together/clock`               la hora del server (ms), para medir el reloj
+//! - `GET /together/debug`               como va cada uno: version, diferencia con la
+//!                                       sala, velocidad, saltos (lo mandan al preguntar)
 //! - `GET /together/state?member=&name=&since=`
 //!                                       la sala; con `since`, espera hasta que cambie
 //!                                       (o `WAIT_MS`). Preguntar es tambien estar
@@ -62,6 +65,8 @@ struct Inner {
     room: Room,
     /// Cuando pregunto cada uno por ultima vez (ms).
     seen: HashMap<String, i64>,
+    /// Lo que cada uno cuenta de como va (para `/together/debug`).
+    diag: HashMap<String, HashMap<String, String>>,
 }
 
 impl Hub {
@@ -127,6 +132,7 @@ impl Hub {
 fn prune(inner: &mut Inner, now: i64) {
     inner.seen.retain(|_, at| now - *at < GONE_MS);
     let seen = &inner.seen;
+    inner.diag.retain(|m, _| seen.contains_key(m));
     inner.room.members.retain(|m| seen.contains_key(&m.id));
 }
 
@@ -149,6 +155,8 @@ fn touch(inner: &mut Inner, member: &str, name: &str, now: i64) {
 pub async fn serve(web: Shared, addr: String) {
     let app = Router::new()
         .route("/together/health", get(|| async { Json(serde_json::json!({ "app": "haze-together" })) }))
+        .route("/together/clock", get(|| async { no_cache(Json(serde_json::json!({ "now": now_ms() }))) }))
+        .route("/together/debug", get(debug))
         .route("/together/state", get(state))
         .route("/together/act", post(act_route))
         .route("/together/audio/{key}", get(audio))
@@ -182,16 +190,35 @@ struct StateQuery {
     since: Option<u64>,
 }
 
-async fn state(State(web): State<Shared>, Query(q): Query<StateQuery>) -> Response {
+async fn state(State(web): State<Shared>, Query(q): Query<StateQuery>, Query(all): Query<HashMap<String, String>>) -> Response {
     let mut rx = web.room.changed.subscribe();
     let seq = web.room.update(|inner| {
         touch(inner, &q.member, &q.name, now_ms());
+        if !q.member.is_empty() {
+            let mut d: HashMap<String, String> =
+                all.into_iter().filter(|(k, _)| !matches!(k.as_str(), "member" | "since")).collect();
+            d.insert("at".into(), now_ms().to_string());
+            inner.diag.insert(q.member.clone(), d);
+        }
         inner.room.seq
     });
     if q.since == Some(seq) {
         let _ = tokio::time::timeout(Duration::from_millis(WAIT_MS), rx.wait_for(|s| *s != seq)).await;
     }
     no_cache(Json(web.room.snapshot()))
+}
+
+async fn debug(State(web): State<Shared>) -> Response {
+    let inner = web.room.room.lock().unwrap();
+    let r = &inner.room;
+    let now = now_ms();
+    no_cache(Json(serde_json::json!({
+        "current": r.current.as_ref().map(|e| serde_json::json!({ "id": e.id, "title": e.track.title, "by": e.name, "missing": e.missing, "ext": e.track.ext })),
+        "playing": r.playing,
+        "position": r.position_at(now),
+        "queue": r.queue.len(),
+        "members": inner.diag,
+    })))
 }
 
 fn no_cache(body: impl IntoResponse) -> Response {
@@ -242,11 +269,30 @@ async fn audio(State(web): State<Shared>, Path(key): Path<u64>, req: HttpRequest
         let ext = ext_of(&path);
         return serve_file(&path, &ext, req).await;
     }
-    let up = web.room.uploads.lock().unwrap().get(&key).cloned();
-    match up {
-        Some(up) => growing(up, req.headers()).await,
-        None => StatusCode::NOT_FOUND.into_response(),
+    // Lo acaban de agregar y todavia no empezo a subir: se espera un poco en vez de dar
+    // 404 (el reproductor de los demas lo pide apenas lo ve en la sala y con un 404 se
+    // quedaria callado todo el tema).
+    for _ in 0..100 {
+        let up = web.room.uploads.lock().unwrap().get(&key).cloned();
+        if let Some(up) = up {
+            return growing(up, req.headers()).await;
+        }
+        let done = web.room.files.lock().unwrap().get(&key).cloned();
+        if let Some(path) = done {
+            let ext = ext_of(&path);
+            return serve_file(&path, &ext, req).await;
+        }
+        let pending = {
+            let inner = web.room.room.lock().unwrap();
+            let r = &inner.room;
+            r.current.iter().chain(&r.queue).any(|e| e.missing && e.track.key == key)
+        };
+        if !pending {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    StatusCode::NOT_FOUND.into_response()
 }
 
 /// Lo que va llegando de un archivo que se esta subiendo. Como se sabe el tamaño, se

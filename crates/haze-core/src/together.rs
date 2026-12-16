@@ -19,8 +19,10 @@
 //! (los demas siguen) y se vuelve a entrar con el proximo de la cola.
 //!
 //! La sala guarda que suena, si suena y en que segundo estaba a cierta hora del server.
-//! Cada aparato pregunta seguido (el server contesta apenas cambia algo, o a los pocos
-//! segundos) y corrige si se fue mas de [`TOLERANCE`] de donde deberia estar.
+//! Cada aparato espera los cambios (el server contesta apenas cambia algo), mide el reloj
+//! del server como NTP (`/together/clock`, quedandose con la vuelta mas corta) y se
+//! mantiene a tiempo solo: las diferencias chicas apurando o frenando apenas (ver
+//! [`speed_for`]), sin saltar, que en Android se escucha como un corte.
 
 use serde::{Deserialize, Serialize};
 
@@ -45,11 +47,38 @@ pub fn server_for(together: &str, sync: &str) -> String {
         format!("{}, {DEFAULT_SERVER}", sync.trim())
     }
 }
-/// Cuanto puede irse un aparato de la sala antes de que se lo corrija, en segundos.
-pub const TOLERANCE: f64 = 0.5;
-/// Corregir es saltar y saltar hace un corte (Android rearma el buffer): mientras suena,
-/// como mucho una vez cada tanto.
+
+// Como se mantiene a tiempo cada aparato, como los sistemas de audio sincronizado
+// (Snapcast y parecidos): saltar se escucha como un corte (Android rearma el buffer), asi
+// que las diferencias chicas se corrigen tocando apenas la velocidad, sin cambiar el tono,
+// hasta alcanzar a la sala. Solo una diferencia grande se salta, y aprendiendo cuanto
+// tarda este aparato en volver a sonar, para caer justo.
+
+/// Hasta cuanto se corrige con la velocidad; mas que esto se salta. En segundos.
+pub const HARD: f64 = 1.5;
+/// Desde cuanta diferencia (s) se empieza a corregir, y hasta cuanto se sigue una vez
+/// empezado: asi la velocidad cambia dos veces por correccion y no a cada medicion (que
+/// en Android tiene unos ms de ruido).
+pub const START: f64 = 0.08;
+pub const DEADBAND: f64 = 0.02;
+/// Cada cuanto se mira la diferencia.
+pub const TUNE_EVERY: std::time::Duration = std::time::Duration::from_millis(400);
+/// Despues de cargar o saltar, cuanto se espera a que suene parejo antes de medir.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Saltar mientras suena, como mucho una vez cada tanto.
 pub const FIX_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+/// La velocidad para alcanzar a la sala estando `off` segundos adelante (negativo: atras),
+/// sonando a `speed`: 2% (3% si falta mucho) mas lento o mas rapido hasta llegar.
+pub fn speed_for(off: f64, speed: f64) -> f64 {
+    let fixing = speed != 1.0 && (speed < 1.0) == (off > 0.0);
+    if off.abs() > START || (fixing && off.abs() > DEADBAND) {
+        let step = if off.abs() > 0.5 { 0.03 } else { 0.02 };
+        1.0 - step * off.signum()
+    } else {
+        1.0
+    }
+}
+
 /// Cuanto espera el server un cambio antes de contestar igual, en ms.
 pub const WAIT_MS: u64 = 4000;
 /// Sin preguntar en este tiempo, un aparato sale de la sala, en ms.
@@ -220,9 +249,12 @@ impl Room {
                     self.advance(now);
                 }
             }
-            Act::Playing { id, playing } => {
+            Act::Playing { id, playing, position } => {
                 if self.current_is(id) && self.playing != playing {
-                    self.position = self.position_at(now);
+                    self.position = match position {
+                        Some(p) if !playing => p.max(0.0),
+                        _ => self.position_at(now),
+                    };
                     let duration = self.current.as_ref().map(|e| e.track.duration()).unwrap_or(0.0);
                     // Terminado: "play" vuelve a empezar.
                     if playing && duration > 0.0 && self.position >= duration {
@@ -269,7 +301,13 @@ pub enum Act {
     Remove { id: u64 },
     /// `id` termino o alguien paso al siguiente.
     Skip { id: u64 },
-    Playing { id: u64, playing: bool },
+    /// `position`: al pausar, donde quedo el que pauso (la sala pausa ahi).
+    Playing {
+        id: u64,
+        playing: bool,
+        #[serde(default)]
+        position: Option<f64>,
+    },
     Seek { id: u64, position: f64 },
     Leave,
 }
@@ -382,7 +420,7 @@ pub use client::{start, Host, Session};
 
 #[cfg(feature = "sync")]
 mod client {
-    use std::collections::HashSet;
+    use std::collections::{HashSet, VecDeque};
     use std::io::Read;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -397,9 +435,14 @@ mod client {
     pub trait Host: Send + Sync + 'static {
         /// El archivo de este aparato con esa clave, si lo tiene.
         fn local(&self, key: u64) -> Option<Song>;
-        /// Abre el archivo de `song` para subirlo: lo que se lee y cuantos bytes son.
-        fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64)>;
+        /// Abre el archivo de `song` para subirlo: lo que se lee, cuantos bytes son y la
+        /// extension ("mp3"; en Android `song.path` es un `content://` sin extension).
+        fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64, String)>;
         fn status(&self, status: &Status);
+        /// La version de la app, para ver en `/together/debug`.
+        fn version(&self) -> String {
+            String::new()
+        }
     }
 
     /// Escuchando juntos. Se sale con [`Session::stop`] (o al soltarla).
@@ -410,6 +453,7 @@ mod client {
     struct Inner {
         member: String,
         name: String,
+        version: String,
         bases: Vec<String>,
         player: SharedPlayer,
         host: Box<dyn Host>,
@@ -427,14 +471,18 @@ mod client {
     struct State {
         base: Option<String>,
         room: Room,
-        /// Hora del server menos la de aca, en ms; y la vuelta mas corta con que se midio.
-        offset: i64,
-        best_rtt: Option<(i64, Instant)>,
+        /// Mediciones del reloj del server: (vuelta, diferencia), en ms. Vale la de la vuelta
+        /// mas corta (la que menos pudo demorarse de un lado).
+        clock: VecDeque<(i64, i64)>,
+        /// Ultima carga o salto: hasta [`SETTLE`] despues no se mide.
         last_fix: Option<Instant>,
-        /// Cuanto tarda este aparato en volver a sonar despues de saltar (o de cargar), en
-        /// segundos: se salta eso mas adelante para caer justo. Se aprende de lo que falto
-        /// en cada correccion; sin esto, cada salto lo dejaba atras de nuevo y se corregia
-        /// cada pocos segundos.
+        /// Despues de una carga o un salto, la primera medicion dice cuanto tardo en volver
+        /// a sonar; el numero es cuantos saltos van desde la carga.
+        learn: Option<u8>,
+        /// Solo en la sala, la ultima vez que la sala se puso donde suena aca.
+        anchored: Option<Instant>,
+        /// Cuanto tarda este aparato en volver a sonar despues de cargar o saltar, en
+        /// segundos: se carga o salta eso mas adelante para caer justo.
         lead: f64,
         /// El tema de la sala que suena aca.
         joined: Option<u64>,
@@ -442,7 +490,22 @@ mod client {
         left: Option<u64>,
         /// Ya se aviso que termino.
         ended: Option<u64>,
+        /// Para `/together/debug`: la ultima diferencia (s), saltos y cargas.
+        off: f64,
+        fixes: u32,
+        loads: u32,
         status: Status,
+    }
+
+    impl State {
+        /// Hora del server menos la de aca, en ms.
+        fn offset(&self) -> i64 {
+            self.clock.iter().min_by_key(|(rtt, _)| *rtt).map_or(0, |(_, off)| *off)
+        }
+
+        fn rtt(&self) -> i64 {
+            self.clock.iter().map(|(rtt, _)| *rtt).min().unwrap_or(-1)
+        }
     }
 
     type Result<T> = std::result::Result<T, String>;
@@ -464,6 +527,7 @@ mod client {
         let inner = Arc::new(Inner {
             member,
             name: name.trim().to_string(),
+            version: host.version(),
             bases: servers(server),
             player,
             host: Box::new(host),
@@ -493,6 +557,10 @@ mod client {
         std::thread::spawn(move || i.poll_loop());
         let i = inner.clone();
         std::thread::spawn(move || i.action_loop(rx));
+        let i = inner.clone();
+        std::thread::spawn(move || i.clock_loop());
+        let i = inner.clone();
+        std::thread::spawn(move || i.tune_loop());
         Session { inner }
     }
 
@@ -600,52 +668,87 @@ mod client {
             rx.iter().flatten().next()
         }
 
-        /// Mide la diferencia de reloj con el server en un pedido que contesto enseguida.
-        fn clock(&self, sent: i64, room: &Room) {
+        /// Una medicion del reloj del server, como NTP: un pedido chiquito que contesta
+        /// enseguida, y se toma que el server la leyo a mitad de camino.
+        fn measure_clock(&self) -> bool {
+            let Some(base) = self.base() else { return false };
+            let sent = now_ms();
+            let resp = self
+                .agent
+                .get(format!("{base}/together/clock"))
+                .config()
+                .timeout_global(Some(Duration::from_secs(2)))
+                .build()
+                .call();
             let got = now_ms();
-            let rtt = got - sent;
-            let mut s = self.state.lock().unwrap();
-            // Vale la medicion con la vuelta mas corta de los ultimos minutos.
-            let better = match s.best_rtt {
-                None => true,
-                Some((best, when)) => rtt <= best || when.elapsed() > Duration::from_secs(120),
+            let Some(server) = resp.ok().filter(|r| r.status() == 200).and_then(|mut r| r.body_mut().read_json::<serde_json::Value>().ok()).and_then(|v| v["now"].as_i64()) else {
+                return false;
             };
-            if better && room.now > 0 {
-                s.offset = room.now - (sent + got) / 2;
-                s.best_rtt = Some((rtt, Instant::now()));
+            let mut s = self.state.lock().unwrap();
+            s.clock.push_back((got - sent, server - (sent + got) / 2));
+            // Las ultimas: si cambia la red, en un rato vale lo nuevo.
+            while s.clock.len() > 16 {
+                s.clock.pop_front();
+            }
+            true
+        }
+
+        fn clock_loop(self: Arc<Self>) {
+            let mut base = None;
+            while !self.stop.load(Ordering::SeqCst) {
+                let now = self.base();
+                if now.is_some() && now != base {
+                    // Sala nueva: varias seguidas para arrancar bien.
+                    self.state.lock().unwrap().clock.clear();
+                    for _ in 0..6 {
+                        self.measure_clock();
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                    base = now;
+                } else if now.is_some() {
+                    self.measure_clock();
+                }
+                self.sleep(Duration::from_secs(5));
             }
         }
 
         fn server_now(&self) -> i64 {
-            now_ms() + self.state.lock().unwrap().offset
+            now_ms() + self.state.lock().unwrap().offset()
         }
 
         fn get(&self, since: Option<u64>) -> Result<Room> {
             let base = self.base().ok_or("sin sala")?;
+            let diag = {
+                let s = self.state.lock().unwrap();
+                format!(
+                    "&app={}&off={}&speed={:.4}&lead={}&rtt={}&fixes={}&loads={}",
+                    crate::sync::encode(&self.version),
+                    (s.off * 1000.0).round() as i64,
+                    self.player.try_lock().map(|p| p.speed()).unwrap_or(1.0),
+                    (s.lead * 1000.0).round() as i64,
+                    s.rtt(),
+                    s.fixes,
+                    s.loads,
+                )
+            };
             let mut url = format!(
-                "{base}/together/state?member={}&name={}",
+                "{base}/together/state?member={}&name={}{diag}",
                 crate::sync::encode(&self.member),
                 crate::sync::encode(&self.name)
             );
             if let Some(since) = since {
                 url.push_str(&format!("&since={since}"));
             }
-            let sent = now_ms();
             let mut resp = self.agent.get(url).call().map_err(|e| e.to_string())?;
             if resp.status() != 200 {
                 return Err(format!("la sala contesto {}", resp.status()));
             }
-            let room: Room = resp.body_mut().read_json().map_err(|e| e.to_string())?;
-            if since.is_none() {
-                self.clock(sent, &room);
-            }
-            Ok(room)
+            resp.body_mut().read_json().map_err(|e| e.to_string())
         }
 
         fn send(&self, act: Act) -> Result<Room> {
             let base = self.base().ok_or("Todavía no se encontró la sala")?;
             let req = Request { member: self.member.clone(), name: self.name.clone(), act };
-            let sent = now_ms();
             let mut resp = self
                 .agent
                 .post(format!("{base}/together/act"))
@@ -657,14 +760,11 @@ mod client {
             if resp.status() != 200 {
                 return Err(format!("la sala contesto {}", resp.status()));
             }
-            let room: Room = resp.body_mut().read_json().map_err(|e| e.to_string())?;
-            self.clock(sent, &room);
-            Ok(room)
+            resp.body_mut().read_json().map_err(|e| e.to_string())
         }
 
         fn poll_loop(self: Arc<Self>) {
             let mut since: Option<u64> = None;
-            let mut last_quick = Instant::now();
             while !self.stop.load(Ordering::SeqCst) {
                 if self.base().is_none() {
                     match self.find() {
@@ -680,12 +780,7 @@ mod client {
                         }
                     }
                 }
-                // Cada tanto un pedido que contesta enseguida, para medir el reloj.
-                let quick = since.is_none() || last_quick.elapsed() > Duration::from_secs(30);
-                if quick {
-                    last_quick = Instant::now();
-                }
-                match self.get(if quick { None } else { since }) {
+                match self.get(since) {
                     Ok(room) => {
                         since = Some(room.seq);
                         self.on_room(room, false);
@@ -711,7 +806,7 @@ mod client {
         fn sleep(&self, d: Duration) {
             let until = Instant::now() + d;
             while Instant::now() < until && !self.stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
 
@@ -734,7 +829,10 @@ mod client {
                 };
                 let Some(id) = joined else { continue };
                 let act = match action {
-                    Action::Playing(playing) => Act::Playing { id, playing },
+                    Action::Playing(playing) => {
+                        let position = (!playing).then(|| self.player.blocking_lock().live_position());
+                        Act::Playing { id, playing, position }
+                    }
                     Action::Seek(position) => Act::Seek { id, position },
                     Action::Next | Action::Ended => {
                         self.state.lock().unwrap().ended = Some(id);
@@ -797,7 +895,8 @@ mod client {
             }
         }
 
-        /// Pone aca lo que suena en la sala. Devuelve el tema si hay que avisar que termino.
+        /// Pone aca lo que suena en la sala: el tema y si suena. La diferencia de tiempo
+        /// la corrige [`Inner::tune`]. Devuelve el tema si hay que avisar que termino.
         fn apply(&self, room: &Room) -> Option<u64> {
             let base = self.base()?;
             let now = self.server_now();
@@ -817,10 +916,12 @@ mod client {
             let track = &entry.track;
             let expected = room.position_at(now);
             let duration = track.duration();
+            let over = duration > 0.0 && expected >= duration - 0.5;
+            let late = room.playing && duration > 0.0 && expected > duration + 3.0 && s.ended != Some(entry.id);
             if s.joined != Some(entry.id) || !p.is_shared() {
                 // Ya termino en la sala: se espera el proximo.
-                if duration > 0.0 && expected >= duration {
-                    return (room.playing && expected > duration + 3.0 && s.ended != Some(entry.id)).then(|| {
+                if over {
+                    return late.then(|| {
                         s.ended = Some(entry.id);
                         entry.id
                     });
@@ -829,13 +930,16 @@ mod client {
                 let song = Arc::new(song_for(track, local, &base));
                 s.joined = Some(entry.id);
                 s.last_fix = Some(Instant::now());
+                s.learn = room.playing.then_some(0);
+                s.loads += 1;
+                // Mas adelante lo que tarda en arrancar.
                 let start = if room.playing && expected > 0.0 { expected + s.lead } else { expected };
                 drop(s);
                 p.play_shared(song, start, room.playing);
                 return None;
             }
-            if duration > 0.0 && expected >= duration - 0.5 {
-                return (room.playing && expected > duration + 3.0 && s.ended != Some(entry.id)).then(|| {
+            if over {
+                return late.then(|| {
                     s.ended = Some(entry.id);
                     entry.id
                 });
@@ -843,29 +947,77 @@ mod client {
             let st = p.state();
             if st.playing != room.playing {
                 p.apply_playing(room.playing);
+                if room.playing {
+                    s.last_fix = Some(Instant::now());
+                }
             }
-            if st.buffering {
-                return None;
-            }
-            // Solo en la sala no hay con quien estar a tiempo: no se corta nada.
-            if room.playing && room.members.iter().all(|m| m.id == self.member) {
-                return None;
-            }
-            let off = p.live_position() - expected;
-            let recent = s.last_fix.is_some_and(|t| t.elapsed() < FIX_EVERY);
-            if off.abs() > TOLERANCE && (!recent || !room.playing) {
-                s.last_fix = Some(Instant::now());
-                let target = if room.playing {
-                    // Atras por lo que tardo el ultimo salto (o la carga): la proxima vez se
-                    // salta eso mas adelante.
-                    s.lead = (s.lead - off).clamp(0.0, 2.0);
-                    expected + s.lead
-                } else {
-                    expected
-                };
+            // En pausa saltar no se escucha: se deja justo.
+            if !room.playing && !st.buffering && (p.live_position() - expected).abs() > 0.05 {
                 drop(s);
-                p.apply_seek(target);
+                p.apply_seek(expected);
             }
+            None
+        }
+
+        fn tune_loop(self: Arc<Self>) {
+            while !self.stop.load(Ordering::SeqCst) {
+                std::thread::sleep(TUNE_EVERY);
+                if let Some(act) = self.tune() {
+                    if let Ok(room) = self.send(act) {
+                        self.on_room(room, true);
+                    }
+                }
+            }
+        }
+
+        /// Mantiene a tiempo lo que suena: la diferencia chica con la velocidad, la grande
+        /// saltando (ver [`HARD`]). Solo en la sala, en cambio, la sala se pone donde suena
+        /// aca (lo que devuelve, para mandar): asi el que entre cae justo y nadie salta.
+        fn tune(&self) -> Option<Act> {
+            let room = self.state.lock().unwrap().room.clone();
+            let mut p = self.player.blocking_lock();
+            let mut s = self.state.lock().unwrap();
+            let entry = room.current.as_ref().filter(|e| s.joined == Some(e.id) && p.is_shared())?;
+            let st = p.state();
+            let duration = entry.track.duration();
+            let expected = room.position_at(now_ms() + s.offset());
+            let alone = room.members.iter().all(|m| m.id == self.member);
+            let settling = s.last_fix.is_some_and(|t| t.elapsed() < SETTLE);
+            if !room.playing || !st.playing || st.buffering || settling || (duration > 0.0 && expected >= duration - 1.0) {
+                return None;
+            }
+            let live = p.live_position();
+            let off = live - expected;
+            s.off = off;
+            let jumps = s.learn.take();
+            if jumps.is_some() {
+                // Recien cargado o saltado: lo que falto es lo que tarda en volver a sonar.
+                s.lead = (s.lead - off).clamp(0.0, 2.0);
+            }
+            if alone {
+                p.set_speed(1.0);
+                let anchored = s.anchored.is_some_and(|t| t.elapsed() < FIX_EVERY);
+                if off.abs() > 0.25 && !anchored {
+                    s.anchored = Some(Instant::now());
+                    return Some(Act::Seek { id: entry.id, position: live });
+                }
+                return None;
+            }
+            // Recien empezado aca (cargo tarde): un salto ahora no se nota, con lo aprendido.
+            let fresh = jumps.is_some_and(|n| n < 2) && off.abs() > 0.25;
+            let recent = s.last_fix.is_some_and(|t| t.elapsed() < FIX_EVERY);
+            if fresh || (off.abs() > HARD && !recent) {
+                s.last_fix = Some(Instant::now());
+                s.learn = Some(jumps.map_or(1, |n| n + 1));
+                s.fixes += 1;
+                let target = expected + s.lead;
+                drop(s);
+                p.set_speed(1.0);
+                p.apply_seek(target);
+                return None;
+            }
+            let speed = speed_for(off, p.speed());
+            p.set_speed(speed);
             None
         }
 
@@ -877,18 +1029,19 @@ mod client {
             let opened = (|| {
                 let song = self.host.local(track.key)?;
                 let base = self.base()?;
-                let (reader, size) = self.host.open(&song)?;
-                Some((base, reader, size))
+                let (reader, size, ext) = self.host.open(&song)?;
+                Some((base, reader, size, ext))
             })();
-            let Some((base, reader, size)) = opened else {
+            let Some((base, reader, size, ext)) = opened else {
                 self.uploading.lock().unwrap().remove(&track.key);
                 return;
             };
+            let ext = if ext.is_empty() { track.ext.clone() } else { ext.to_ascii_lowercase() };
             self.active.fetch_add(1, Ordering::SeqCst);
             self.set_status("on", |s| s.uploading = true);
             let me = self.clone();
             let key = track.key;
-            let url = format!("{base}/together/upload/{key}?size={size}&ext={}", crate::sync::encode(&track.ext));
+            let url = format!("{base}/together/upload/{key}?size={size}&ext={}", crate::sync::encode(&ext));
             std::thread::spawn(move || {
                 let res = me
                     .agent
@@ -1026,9 +1179,9 @@ mod tests {
         let mut room = Room::default();
         room.apply("a", Act::Add { track: track(1) }, 1_000, |_| true);
         let id = room.current.as_ref().unwrap().id;
-        room.apply("b", Act::Playing { id, playing: false }, 6_000, |_| true);
+        room.apply("b", Act::Playing { id, playing: false, position: None }, 6_000, |_| true);
         assert_eq!((room.playing, room.position), (false, 5.0));
-        room.apply("a", Act::Playing { id, playing: true }, 60_000, |_| true);
+        room.apply("a", Act::Playing { id, playing: true, position: None }, 60_000, |_| true);
         assert_eq!(room.position_at(61_000), 6.0);
         room.apply("a", Act::Seek { id, position: 100.0 }, 62_000, |_| true);
         assert_eq!(room.position_at(62_500), 100.5);
@@ -1036,6 +1189,11 @@ mod tests {
         room.apply("a", Act::Seek { id: id + 7, position: 3.0 }, 62_500, |_| true);
         room.apply("a", Act::Skip { id: id + 7 }, 62_500, |_| true);
         assert_eq!((room.current.as_ref().map(|e| e.id), room.position_at(62_500)), (Some(id), 100.5));
+        // Pausa donde quedo el que pauso, no donde calcula el server; y sigue de ahi.
+        room.apply("b", Act::Playing { id, playing: false, position: Some(100.2) }, 62_600, |_| true);
+        assert_eq!(room.position_at(70_000), 100.2);
+        room.apply("b", Act::Playing { id, playing: true, position: None }, 70_000, |_| true);
+        assert_eq!(room.position_at(71_000), 101.2);
     }
 
     #[test]
@@ -1052,5 +1210,19 @@ mod tests {
         room.members.clear();
         room.drop_orphans(5_000);
         assert_eq!(keys(&room), (Some(2), vec![0]));
+    }
+
+    #[test]
+    fn a_small_difference_is_fixed_with_speed_not_jumping() {
+        // A tiempo (con el ruido de la medicion): nada.
+        assert_eq!(speed_for(0.05, 1.0), 1.0);
+        // Atras: un poco mas rapido hasta llegar, y no a cada medicion.
+        assert_eq!(speed_for(-0.2, 1.0), 1.02);
+        assert_eq!(speed_for(-0.05, 1.02), 1.02);
+        assert_eq!(speed_for(-0.01, 1.02), 1.0);
+        // Adelante, y mucho.
+        assert_eq!(speed_for(0.9, 1.0), 0.97);
+        // Si se paso, vuelve a la normal.
+        assert_eq!(speed_for(0.05, 1.02), 1.0);
     }
 }

@@ -36,13 +36,18 @@ impl Host for Phone {
         lib.songs.iter().find(|s| s.file_key() == key).map(|s| (**s).clone())
     }
 
-    fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64)> {
+    fn open(&self, song: &Song) -> Option<(Box<dyn Read + Send>, u64, String)> {
         // `song.path` es un content://: se abre el archivo por su ruta (con el permiso de
         // leer musica alcanza).
         let path = self.0.state::<AppState>().library.read().unwrap().file_path(song.id)?;
+        let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let f = std::fs::File::open(path).ok()?;
         let size = f.metadata().ok()?.len();
-        Some((Box::new(f), size))
+        Some((Box::new(f), size, ext))
+    }
+
+    fn version(&self) -> String {
+        format!("android {}", self.0.package_info().version)
     }
 
     fn status(&self, status: &Status) {

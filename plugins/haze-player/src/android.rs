@@ -264,6 +264,10 @@ impl Engine for AndroidEngine {
         self.send("setVolume", json!({ "volume": volume }));
     }
 
+    fn set_speed(&self, speed: f64) {
+        self.send("setSpeed", json!({ "speed": speed }));
+    }
+
     fn stop(&self) {
         self.send("stop", json!({}));
     }

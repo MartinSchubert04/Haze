@@ -33,6 +33,7 @@ object EngineBridge {
         "setPaused" -> Playback.setPaused(context, o.optBoolean("paused"))
         "seek" -> Playback.seek(context, o.optDouble("seconds", 0.0))
         "setVolume" -> Playback.setVolume(context, o.optDouble("volume", 100.0))
+        "setSpeed" -> Playback.setSpeed(context, o.optDouble("speed", 1.0))
         "stop" -> Playback.stop(context)
       }
     }

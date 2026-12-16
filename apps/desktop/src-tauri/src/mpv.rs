@@ -161,6 +161,12 @@ impl Engine for Mpv {
         self.set("volume", json!(volume));
     }
 
+    /// `speed` es de mpv, no del archivo: vale para lo que se cargue despues. El tono no
+    /// cambia (`audio-pitch-correction`, prendido de fabrica).
+    fn set_speed(&self, speed: f64) {
+        self.set("speed", json!(speed));
+    }
+
     fn reopen_audio(&self) {
         self.command(json!(["ao-reload"]));
     }

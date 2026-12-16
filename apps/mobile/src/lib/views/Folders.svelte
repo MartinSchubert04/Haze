@@ -1,11 +1,19 @@
 <script lang="ts">
-  import { Folder } from "@lucide/svelte";
-  import { plural, songCount } from "../format";
+  import { Folder, Search, X } from "@lucide/svelte";
+  import { normalizeSearch, plural, songCount } from "../format";
   import { api } from "../api";
   import { store } from "../store.svelte";
   import { pullToRefresh } from "../pull";
   import { longpress } from "../longpress";
   import Cover from "../components/Cover.svelte";
+
+  // Busca carpetas (por nombre o por donde estan), no canciones.
+  let query = $state("");
+  const shown = $derived.by(() => {
+    const q = normalizeSearch(query.trim());
+    if (!q) return store.folders;
+    return store.folders.filter((f) => normalizeSearch(`${f.name} ${f.path}`).includes(q));
+  });
 </script>
 
 <div class="scroller" use:pullToRefresh={() => api.rescan()}>
@@ -13,8 +21,18 @@
     <h1 class="page-title">Folders</h1>
     <div class="page-sub">{plural(store.folders.length, "folder", "folders")} · long-press one to hide it</div>
 
+    <label class="search">
+      <Search size={18} />
+      <input type="search" placeholder="Search folders" bind:value={query} />
+      {#if query}<button class="tap" aria-label="Clear" onclick={() => (query = "")}><X size={18} /></button>{/if}
+    </label>
+
+    {#if query.trim() && !shown.length}
+      <div class="none">No folder matches "{query.trim()}".</div>
+    {/if}
+
     <div class="list">
-      {#each store.folders as f (f.path)}
+      {#each shown as f (f.path)}
         <button
           class="folder press"
           onclick={() => store.open({ kind: "folder", path: f.path })}
@@ -40,6 +58,37 @@
   .scroller {
     height: 100%;
     overflow-y: auto;
+  }
+  .page-sub {
+    margin-bottom: 14px;
+  }
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 46px;
+    padding: 0 14px;
+    margin-bottom: 8px;
+    border-radius: calc(14px * var(--rs));
+    background: rgb(var(--ov) / 0.07);
+    border: var(--border) solid var(--line);
+    color: var(--text-2);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: var(--text);
+  }
+  .search input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .none {
+    padding: 16px 0;
+    color: var(--text-2);
+    font-size: 14px;
   }
   .list {
     margin: 0 -16px;

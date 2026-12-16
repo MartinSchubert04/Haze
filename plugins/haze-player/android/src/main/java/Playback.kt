@@ -129,6 +129,13 @@ internal object Playback {
 
   fun setVolume(context: Context, volume: Double) = run(context) { it.volume = (volume / 100).toFloat() }
 
+  /**
+   * Escuchar juntos: un poco mas rapido o mas lento (±2%) para alcanzar a los demas sin
+   * saltar (saltar rearma el buffer y se escucha un corte). Sin cambiar el tono: ExoPlayer
+   * estira el audio (Sonic). Queda para lo que se cargue despues.
+   */
+  fun setSpeed(context: Context, speed: Double) = run(context) { it.setPlaybackSpeed(speed.toFloat()) }
+
   fun stop(context: Context) {
     loadSeq++
     run(context) {
