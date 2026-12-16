@@ -1,6 +1,6 @@
 <script lang="ts">
   // Opciones de una cancion: se abre al mantenerla apretada.
-  import { ListPlus, ListEnd, FolderOpen, Trash2, Download, Library, ListX, EyeOff } from "@lucide/svelte";
+  import { ListPlus, ListEnd, FolderOpen, Trash2, Download, Library, ListX, EyeOff, Users } from "@lucide/svelte";
   import { folderName } from "../format";
   import { api, type Song } from "../api";
   import { store } from "../store.svelte";
@@ -37,6 +37,14 @@
     const index = queueIndex;
     store.close();
     if (index !== undefined) api.queueAction("remove", index);
+  }
+
+  // Listening together: to the room's queue, plays for everyone.
+  const shareable = $derived(store.together.state === "on" && (song.kind === "stream" || !!song.file));
+  function together() {
+    const s = song;
+    store.close();
+    store.togetherAdd(s);
   }
 
   function addToList() {
@@ -77,6 +85,9 @@
   {:else}
     <button class="opt press" onclick={() => enqueue(true)}><ListPlus size={20} /> Play next</button>
     <button class="opt press" onclick={() => enqueue(false)}><ListEnd size={20} /> Add to queue</button>
+    {#if shareable}
+      <button class="opt press" onclick={together}><Users size={20} /> Add to together queue</button>
+    {/if}
     {#if song.kind === "stream"}
       <button class="opt press" onclick={download}><Download size={20} /> Download as MP3</button>
     {:else if store.openFolder !== song.folder}

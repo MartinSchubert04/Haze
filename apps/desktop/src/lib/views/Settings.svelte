@@ -6,7 +6,7 @@
   import { FolderPlus, Trash2, RefreshCw, Star, ImagePlus, Check, Download, ChevronDown, RotateCcw, EyeOff, Undo2, Speaker } from "@lucide/svelte";
   import { api, fileUrl, type AudioDevice } from "../api";
   import { store } from "../store.svelte";
-  import { folderName, plural, togetherLine } from "@haze/ui/format";
+  import { folderName, joinServers, plural, splitServers, togetherLine } from "@haze/ui/format";
   import { THEMES, palettesOf, paletteOf, themeOf } from "@haze/ui/themes";
 
   const ACCENTS = [
@@ -159,8 +159,10 @@
   $effect(() => stopEditing);
 
   // Server y usuario van en borrador, como Home Assistant: cada letra no dispara nada.
-  let syncDraft = $state({ server: store.settings!.sync.server, user: store.settings!.sync.user });
-  const syncDirty = $derived(syncDraft.server.trim() !== s.sync.server || (syncDraft.user.trim() || "default") !== s.sync.user);
+  // Dos direcciones: la de casa y la de Tailscale (se guardan juntas, separadas por comas).
+  let syncDraft = $state({ ...splitServers(store.settings!.sync.server), user: store.settings!.sync.user });
+  const syncServer = $derived(joinServers(syncDraft.home, syncDraft.remote));
+  const syncDirty = $derived(syncServer !== s.sync.server || (syncDraft.user.trim() || "default") !== s.sync.user);
 
   let togetherDraft = $state({ server: store.settings!.together.server, name: store.settings!.together.name });
   const togetherDirty = $derived(togetherDraft.server.trim() !== s.together.server || togetherDraft.name.trim() !== s.together.name);
@@ -268,8 +270,9 @@
         <input type="checkbox" checked={s.sync.enabled} onchange={(e) => setSync({ enabled: e.currentTarget.checked })} />
       </label>
       <div class="form" class:off={!s.sync.enabled}>
-        <label title="Se pueden poner varias separadas por comas (la red de casa, Tailscale): usa la que conteste primero."
-          >Server<input type="text" bind:value={syncDraft.server} placeholder="192.168.0.100, 100.64.0.1" /></label
+        <label title="La IP del server en la red de casa.">En casa<input type="text" bind:value={syncDraft.home} placeholder="192.168.0.100" /></label>
+        <label title="Para fuera de casa: el nombre o la IP del server en Tailscale. Se prueban las dos a la vez y usa la que conteste primero."
+          >Por Tailscale<input type="text" bind:value={syncDraft.remote} placeholder="mrtn-server" /></label
         >
         <label>Usuario<input type="text" bind:value={syncDraft.user} placeholder="default" autocomplete="off" /></label>
         <label class="wide">
@@ -282,7 +285,7 @@
         </label>
       </div>
       <div class="save">
-        <button class="pill primary" disabled={!syncDirty} onclick={() => setSync({ server: syncDraft.server.trim(), user: syncDraft.user.trim() || "default" })}>
+        <button class="pill primary" disabled={!syncDirty} onclick={() => setSync({ server: syncServer, user: syncDraft.user.trim() || "default" })}>
           Guardar
         </button>
       </div>
@@ -305,8 +308,10 @@
     <section>
       <h2>Escuchar juntos</h2>
       <p>
-        Con otro Haze conectado al mismo server suenan lo mismo al mismo tiempo, cada uno con su volumen. Cualquiera cambia el tema, pausa o
-        adelanta. Nadie se baja la música del otro: lo que no está en esta PC se escucha del server tal cual, sin perder calidad.
+        La sala tiene su propia cola: lo que alguien agrega ("Agregar a la cola de juntos" en el menú de cualquier tema) suena para todos al
+        mismo tiempo, cada uno con su volumen, y cualquiera lo pausa, adelanta o pasa. Cuando se termina, cada uno vuelve a lo suyo donde lo
+        dejó. Nadie se baja la música del otro: lo que no está en esta PC se escucha del server tal cual, sin perder calidad. Solo usa la
+        sala: tu música y tus listas del server no se tocan.
       </p>
       <label class="toggle">
         <div>

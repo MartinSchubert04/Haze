@@ -4,14 +4,14 @@
 //! - `GET /together/state?member=&name=&since=`
 //!                                       la sala; con `since`, espera hasta que cambie
 //!                                       (o `WAIT_MS`). Preguntar es tambien estar
-//! - `POST /together/act`                una orden (`together::Request`). 409 si el tema
-//!                                       ya lo cambio otro; igual devuelve la sala
+//! - `POST /together/act`                una orden (`together::Request`); devuelve la sala
 //! - `GET /together/audio/{clave}`       el archivo tal cual, con Range: de la musica o
 //!                                       el subido, aunque se este subiendo todavia
 //! - `GET /together/cover/{clave}?s=`    la tapa
 //! - `PUT /together/upload/{clave}?size=&ext=`
-//!                                       el que puso un tema que el server no tiene lo
-//!                                       sube aca (`DATA_DIR/together`, fuera de la musica)
+//!                                       el que agrego a la cola un tema que el server no
+//!                                       tiene lo sube aca (`DATA_DIR/together`, fuera de
+//!                                       la musica: no se pisa nada de lo de casa)
 //!
 //! Lo subido es temporal: se borra cuando la sala queda vacia (y al arrancar).
 
@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
-use haze_core::together::{Act, Member, Request, Room, Track, GONE_MS, WAIT_MS};
+use haze_core::together::{Act, Member, Request, Room, GONE_MS, WAIT_MS};
 use haze_core::userdata::now_ms;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -90,12 +90,14 @@ impl Hub {
             let mut inner = self.room.lock().unwrap();
             let before = inner.room.clone();
             let out = f(&mut inner);
-            prune(&mut inner, now_ms());
-            let empty = inner.room.members.is_empty() && inner.room.track.is_some();
+            let now = now_ms();
+            prune(&mut inner, now);
+            inner.room.drop_orphans(now);
+            let r = &mut inner.room;
+            let empty = r.members.is_empty() && (r.current.is_some() || !r.queue.is_empty());
             if empty {
                 // Se fueron todos: la proxima vez se arranca de cero.
-                let r = &mut inner.room;
-                *r = Room { seq: r.seq, version: r.version + 1, next: r.next, previous: r.previous, ..Default::default() };
+                *r = Room { seq: r.seq, version: r.version + 1, last_id: r.last_id, ..Default::default() };
             }
             if inner.room != before {
                 inner.room.seq += 1;
@@ -142,47 +144,6 @@ fn touch(inner: &mut Inner, member: &str, name: &str, now: i64) {
         }
         None => inner.room.members.push(Member { id: member.to_string(), name: name.to_string() }),
     }
-}
-
-/// Aplica una orden. `false` si el tema ya lo habia cambiado otro (ver `Act::Track`).
-fn act(room: &mut Room, member: &str, act: Act, now: i64, has_audio: impl Fn(u64) -> bool) -> bool {
-    match act {
-        Act::Track { track, position, playing, base } => {
-            if base.is_some_and(|b| b != room.version) {
-                return false;
-            }
-            room.upload = (track.key != 0 && !has_audio(track.key)).then(|| member.to_string());
-            room.track = Some(track);
-            room.playing = playing;
-            room.position = position.max(0.0);
-            room.at = now;
-            room.by = member.to_string();
-            room.version += 1;
-        }
-        Act::Playing { playing } => {
-            if room.track.is_some() && room.playing != playing {
-                room.position = room.position_at(now);
-                // Terminado: "play" vuelve a empezar.
-                if playing && room.track.as_ref().is_some_and(|t| t.duration() > 0.0 && room.position >= t.duration()) {
-                    room.position = 0.0;
-                }
-                room.at = now;
-                room.playing = playing;
-                room.version += 1;
-            }
-        }
-        Act::Seek { position } => {
-            if room.track.is_some() {
-                room.position = position.max(0.0);
-                room.at = now;
-                room.version += 1;
-            }
-        }
-        Act::Next => room.next += 1,
-        Act::Previous => room.previous += 1,
-        Act::Leave => {}
-    }
-    true
 }
 
 pub async fn serve(web: Shared, addr: String) {
@@ -241,17 +202,16 @@ async fn act_route(State(web): State<Shared>, Json(req): Json<Request>) -> Respo
     let w = web.clone();
     let has_audio = move |key: u64| library_file(&w, key).is_some() || w.room.files.lock().unwrap().contains_key(&key) || w.room.uploads.lock().unwrap().contains_key(&key);
     let leave = req.act == Act::Leave;
-    let ok = web.room.update(|inner| {
+    web.room.update(|inner| {
         let now = now_ms();
         if leave {
             inner.seen.remove(&req.member);
         } else {
             touch(inner, &req.member, &req.name, now);
         }
-        act(&mut inner.room, &req.member, req.act, now, has_audio)
+        inner.room.apply(&req.member, req.act, now, has_audio)
     });
-    let status = if ok { StatusCode::OK } else { StatusCode::CONFLICT };
-    (status, no_cache(Json(web.room.snapshot()))).into_response()
+    no_cache(Json(web.room.snapshot()))
 }
 
 /// El archivo de la musica con esa clave.
@@ -387,8 +347,12 @@ async fn upload(State(web): State<Shared>, Path(key): Path<u64>, Query(q): Query
     if q.size == 0 || q.size > MAX_UPLOAD {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    // Solo lo que suena en la sala: no es un lugar para dejar archivos.
-    let wanted = web.room.room.lock().unwrap().room.track.as_ref().is_some_and(|t: &Track| t.key == key);
+    // Solo lo que esta en la cola de la sala: no es un lugar para dejar archivos.
+    let wanted = {
+        let inner = web.room.room.lock().unwrap();
+        let r = &inner.room;
+        r.current.iter().chain(&r.queue).any(|e| e.missing && e.track.key == key)
+    };
     if !wanted {
         return StatusCode::CONFLICT.into_response();
     }
@@ -409,8 +373,11 @@ async fn upload(State(web): State<Shared>, Path(key): Path<u64>, Query(q): Query
     };
     // Ya esta llegando: que no se lo pida a nadie mas.
     web.room.update(|inner| {
-        if inner.room.track.as_ref().is_some_and(|t| t.key == key) {
-            inner.room.upload = None;
+        let r = &mut inner.room;
+        for e in r.current.iter_mut().chain(r.queue.iter_mut()) {
+            if e.track.key == key {
+                e.missing = false;
+            }
         }
     });
     let res: Result<PathBuf, String> = async {
@@ -440,6 +407,7 @@ async fn upload(State(web): State<Shared>, Path(key): Path<u64>, Query(q): Query
     let status = match res {
         Ok(dest) => {
             web.room.files.lock().unwrap().insert(key, dest);
+            web.room.uploads.lock().unwrap().remove(&key);
             info!("juntos: llego {key}");
             StatusCode::CREATED
         }
@@ -447,59 +415,25 @@ async fn upload(State(web): State<Shared>, Path(key): Path<u64>, Query(q): Query
             warn!("juntos: se corto la subida de {key}: {e}");
             up.written.send_replace(u64::MAX);
             let _ = tokio::fs::remove_file(&up.part).await;
+            web.room.uploads.lock().unwrap().remove(&key);
+            // Que lo vuelva a subir el que lo agrego.
+            web.room.update(|inner| {
+                let r = &mut inner.room;
+                for e in r.current.iter_mut().chain(r.queue.iter_mut()) {
+                    if e.track.key == key {
+                        e.missing = true;
+                    }
+                }
+            });
             StatusCode::BAD_REQUEST
         }
     };
-    web.room.uploads.lock().unwrap().remove(&key);
     status.into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn track(key: u64) -> Track {
-        Track { key, duration_ms: 200_000, ..Default::default() }
-    }
-
-    #[test]
-    fn whoever_changes_the_song_first_wins_after_an_end() {
-        let mut room = Room::default();
-        assert!(act(&mut room, "a", Act::Track { track: track(1), position: 0.0, playing: true, base: None }, 0, |_| true));
-        let v = room.version;
-        // Los dos quieren el siguiente sobre la misma version: entra el primero.
-        assert!(act(&mut room, "a", Act::Track { track: track(2), position: 0.0, playing: true, base: Some(v) }, 10, |_| true));
-        assert!(!act(&mut room, "b", Act::Track { track: track(3), position: 0.0, playing: true, base: Some(v) }, 11, |_| true));
-        assert_eq!(room.track.as_ref().map(|t| t.key), Some(2));
-        // Elegido a mano, entra siempre.
-        assert!(act(&mut room, "b", Act::Track { track: track(3), position: 0.0, playing: true, base: None }, 12, |_| true));
-        assert_eq!(room.by, "b");
-    }
-
-    #[test]
-    fn pause_keeps_the_position_and_play_goes_on_from_there() {
-        let mut room = Room::default();
-        act(&mut room, "a", Act::Track { track: track(1), position: 10.0, playing: true, base: None }, 1_000, |_| true);
-        act(&mut room, "b", Act::Playing { playing: false }, 6_000, |_| true);
-        assert_eq!((room.playing, room.position), (false, 15.0));
-        act(&mut room, "a", Act::Playing { playing: true }, 60_000, |_| true);
-        assert_eq!(room.position_at(61_000), 16.0);
-        act(&mut room, "a", Act::Seek { position: 100.0 }, 62_000, |_| true);
-        assert_eq!(room.position_at(62_500), 100.5);
-    }
-
-    #[test]
-    fn a_file_the_server_lacks_is_asked_from_whoever_put_it() {
-        let mut room = Room::default();
-        act(&mut room, "a", Act::Track { track: track(1), position: 0.0, playing: true, base: None }, 0, |_| false);
-        assert_eq!(room.upload.as_deref(), Some("a"));
-        act(&mut room, "b", Act::Track { track: track(2), position: 0.0, playing: true, base: None }, 0, |_| true);
-        assert_eq!(room.upload, None);
-        // Los streams los abre cada uno.
-        let yt = Track { url: "https://youtu.be/x".into(), ..Default::default() };
-        act(&mut room, "a", Act::Track { track: yt, position: 0.0, playing: true, base: None }, 0, |_| false);
-        assert_eq!(room.upload, None);
-    }
 
     #[test]
     fn members_that_stop_asking_leave() {

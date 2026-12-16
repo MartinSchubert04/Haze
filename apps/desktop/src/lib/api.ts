@@ -1,8 +1,8 @@
 // Tipos y llamadas al backend de Rust.
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Settings, Song, SyncReport, TogetherStatus, UserData, UserOp } from "@haze/ui/types";
+import type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Settings, Song, SyncReport, TogetherItem, TogetherStatus, UserData, UserOp } from "@haze/ui/types";
 
-export type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Settings, Song, SyncReport, TogetherStatus, UserData, UserOp };
+export type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Settings, Song, SyncReport, TogetherItem, TogetherStatus, UserData, UserOp };
 
 /** Una salida de audio de Windows (`mpv::AudioDevice`). */
 export type AudioDevice = { id: string; name: string };
@@ -82,6 +82,9 @@ export const api = {
   syncNow: () => invoke("sync_now"),
   /** Entra o sale de la sala de escuchar juntos. */
   togetherSet: (on: boolean) => invoke<TogetherStatus>("together_set", { on }),
+  /** Agrega a la cola de la sala: suena para todos. */
+  togetherAdd: (song: Song) => invoke<void>("together_add", { song }),
+  togetherRemove: (id: number) => invoke<void>("together_remove", { id }),
 };
 
 /** URL de la tapa: la miniatura remota o la embebida (servida por Rust). */

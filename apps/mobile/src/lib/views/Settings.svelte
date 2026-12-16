@@ -18,7 +18,7 @@
     Users,
   } from "@lucide/svelte";
   import { THEMES, palettesOf, paletteOf, themeOf } from "@haze/ui/themes";
-  import { folderName, plural, songCount } from "../format";
+  import { folderName, joinServers, plural, songCount, splitServers } from "../format";
   import { api } from "../api";
   import { store } from "../store.svelte";
   import Section from "../components/Section.svelte";
@@ -58,10 +58,10 @@
     if (store.together.state !== "off") store.setTogetherOn(true);
   }
 
-  let syncDraft = $state({ server: store.settings!.sync.server, user: store.settings!.sync.user });
-  const syncDirty = $derived(
-    syncDraft.server.trim() !== s.sync.server || (syncDraft.user.trim() || "default") !== s.sync.user,
-  );
+  // Two addresses: home network and Tailscale (saved together, separated by commas).
+  let syncDraft = $state({ ...splitServers(store.settings!.sync.server), user: store.settings!.sync.user });
+  const syncServer = $derived(joinServers(syncDraft.home, syncDraft.remote));
+  const syncDirty = $derived(syncServer !== s.sync.server || (syncDraft.user.trim() || "default") !== s.sync.user);
   const syncing = $derived(store.syncReport.status === "running");
 
   // Cada cuanto: un numero y la unidad. Se guarda en minutos; al abrir, si es un numero
@@ -264,14 +264,12 @@
       </label>
       <div class="form" class:off={!s.sync.enabled}>
         <label>
-          Server<input
-            type="text"
-            inputmode="url"
-            bind:value={syncDraft.server}
-            placeholder="192.168.0.100, 100.64.0.1"
-            autocapitalize="off"
-          />
-          <span class="hint">You can add several separated by commas (home network, Tailscale): it uses whichever answers first.</span>
+          At home<input type="text" inputmode="url" bind:value={syncDraft.home} placeholder="192.168.0.100" autocapitalize="off" />
+          <span class="hint">The server's IP on the home network.</span>
+        </label>
+        <label>
+          Through Tailscale<input type="text" inputmode="url" bind:value={syncDraft.remote} placeholder="mrtn-server" autocapitalize="off" />
+          <span class="hint">For when you're out. It tries both at once and uses whichever answers first.</span>
         </label>
         <label>
           User<input type="text" bind:value={syncDraft.user} placeholder="default" autocomplete="off" autocapitalize="off" />
@@ -280,7 +278,7 @@
         <button
           class="pill primary save"
           disabled={!syncDirty}
-          onclick={() => setSync({ server: syncDraft.server.trim(), user: syncDraft.user.trim() || "default" })}
+          onclick={() => setSync({ server: syncServer, user: syncDraft.user.trim() || "default" })}
         >
           Save
         </button>
@@ -319,9 +317,10 @@
 
     <Section id="together" title="Listen together" icon={Users} summary={store.together.state === "off" ? "Off" : store.togetherLine} ok={store.together.state === "on"}>
       <p class="hint">
-        With another Haze on the same server you hear the same song at the same time, each at your own volume. Anyone can change
-        the song, pause or seek. Nobody downloads the other's music: what's not on this phone streams from the server as is, with
-        no quality loss.
+        The room has its own queue: whatever someone adds ("Add to together queue" when you hold a song) plays for everyone at
+        the same time, each at your own volume, and anyone can pause, seek or skip it. When it runs out, everyone goes back to
+        their own music where they left it. Nobody downloads the other's music: what's not on this phone streams from the server
+        as is, with no quality loss. It only uses the room: your music and lists on the server aren't touched.
       </p>
       <label class="row">
         <span>Listen together</span>

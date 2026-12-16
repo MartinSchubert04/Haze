@@ -1,6 +1,6 @@
 // Menu contextual unico para toda la app.
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ListEnd, ListPlus, FolderOpen, FolderSearch, Download, Link, Play, Library, Plus, EyeOff } from "@lucide/svelte";
+import { ListEnd, ListPlus, FolderOpen, FolderSearch, Download, Link, Play, Library, Plus, EyeOff, Users } from "@lucide/svelte";
 import { api, type Song } from "./api";
 import { store } from "./store.svelte";
 
@@ -34,6 +34,9 @@ export function songMenu(e: MouseEvent, song: Song, play?: () => void, extra: Me
     { label: "Reproducir a continuación", icon: ListPlus, action: () => queue(song, true) },
     { label: "Agregar a la cola", icon: ListEnd, action: () => queue(song, false) },
   );
+  // Escuchando juntos: a la cola de la sala, suena para todos.
+  if (store.together.state === "on" && (song.kind === "stream" || song.file))
+    items.push({ label: "Agregar a la cola de juntos", icon: Users, action: () => store.togetherAdd(song) });
   if (song.kind === "local") {
     const at = { x: e.clientX, y: e.clientY };
     items.push(

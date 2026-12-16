@@ -20,16 +20,19 @@ window closed.
   copy on each device to use them offline.
 - **Sync with the home server:** on launch, every 2 hours or with "Sincronizar ahora" (Sync now),
   the PC and the phone download what they're missing, upload what's new and merge the playlists. Only on the home
-  network and without ever deleting a file. "Dar de baja" (Remove) on a song hides it on every
+  network and without ever deleting a file. The server can have two addresses (the home network IP and
+  the Tailscale name): both are tried at once and the first one to answer is used. "Dar de baja" (Remove) on a song hides it on every
   device without deleting it; it can be restored in Ajustes (Settings).
-- **Listen together:** with another Haze (PC or phone) connected to the home server, both
-  play the same song at the same time, each at their own volume, and anyone can change the
-  song, pause or seek. It can be turned off at any moment. Nobody downloads the other's
-  music: a song this device has plays from disk, one on the server streams as is (no
-  re-encoding), and one only the other person has is uploaded by their Haze to a temporary
-  folder on the server (not the music folder) and streams while it uploads. The room is on
-  its own port (7791), so someone from outside can be given access to just that through
-  Tailscale. See `crates/haze-core/src/together.rs`.
+- **Listen together:** with another Haze (PC or phone) connected to the home server, the room
+  has its own queue. While it's empty each one listens to their own music; whatever someone
+  adds to it plays for everyone at the same time, each at their own volume, and anyone can
+  pause, seek or skip it. When it runs out, everyone goes back to their own song where they
+  left it. It can be turned off at any moment. Nobody downloads the other's music: a song
+  this device has plays from disk, one on the server streams as is (no re-encoding), and one
+  only the other person has is uploaded by their Haze to a temporary folder on the server
+  (not the music folder) and streams while it uploads. The room is on its own port (7791),
+  apart from syncing (7790), so someone from outside can be given access to just the room
+  through Tailscale without touching the music or the lists. See `crates/haze-core/src/together.rs`.
 - **Favorite folders:** they are the download destinations and the sidebar shortcuts.
 - **Mini player:** a small pinned window, always on top.
 - **Home Assistant over MQTT:** the entities show up on their own (state, song, cover, buttons,

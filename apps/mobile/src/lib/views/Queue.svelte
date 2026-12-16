@@ -4,6 +4,7 @@
   import { store } from "../store.svelte";
   import { longpress } from "../longpress";
   import Cover from "../components/Cover.svelte";
+  import { Users, X } from "@lucide/svelte";
 
   let q = $state<QueueView | null>(null);
 
@@ -13,6 +14,8 @@
   });
 
   const cur = $derived(q?.currentIndex ?? -1);
+  const t = $derived(store.together);
+  const shared = $derived(t.state === "on" ? [t.current, ...t.queue].filter((i) => i !== null) : []);
   const pendingEphemeral = $derived(q ? q.entries.slice(cur + 1).some((e) => e.ephemeral) : false);
 </script>
 
@@ -24,6 +27,25 @@
       <button class="pill" onclick={() => api.queueAction("clear")}>Clear queued songs</button>
     {/if}
   </div>
+
+  {#if shared.length}
+    <div class="label together"><Users size={14} /> Together</div>
+    <div class="hint">Plays for everyone in the room. When it runs out, everyone goes back to their own.</div>
+    {#each shared as item, k (item.id)}
+      <div class="row shared" class:current={k === 0 && !!t.current}>
+        <div class="text">
+          <div class="title ellipsis">{item.title}</div>
+          <div class="sub ellipsis">{item.artist || "Unknown artist"} · {item.mine ? "added by you" : `added by ${item.by}`}</div>
+        </div>
+        <div class="dur">{item.durationMs ? time(item.durationMs / 1000) : ""}</div>
+        <button
+          class="icon-btn press"
+          aria-label={k === 0 && t.current ? "Stop it for everyone" : "Remove from the together queue"}
+          onclick={() => store.togetherRemove(item.id)}><X size={18} /></button
+        >
+      </div>
+    {/each}
+  {/if}
 
   {#if q && q.entries.length}
     {#each q.entries as e, i (e.uid)}
@@ -67,6 +89,20 @@
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--text-3);
+  }
+  .together {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent);
+  }
+  .hint {
+    padding: 0 16px 6px;
+    font-size: 12.5px;
+    color: var(--text-3);
+  }
+  .row.shared {
+    padding-right: 6px;
   }
   .row {
     width: 100%;

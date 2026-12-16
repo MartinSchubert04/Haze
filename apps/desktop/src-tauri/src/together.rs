@@ -63,6 +63,31 @@ fn config(app: &AppHandle) -> (String, String) {
     (server, name)
 }
 
+/// Corre `f` con la sala, fuera del hilo de async (espera a la sala).
+async fn with_session(app: &AppHandle, f: impl FnOnce(&Session) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = h.state::<AppState>();
+        let guard = state.together.session.lock().unwrap();
+        let session = guard.as_ref().ok_or("Primero prendé escuchar juntos")?;
+        f(session)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Agrega un tema a la cola de la sala: suena para todos.
+#[tauri::command]
+pub async fn together_add(app: AppHandle, song: Song) -> Result<(), String> {
+    with_session(&app, move |s| s.add(&song)).await
+}
+
+/// Saca un tema de la cola de la sala (o corta el que suena, para todos).
+#[tauri::command]
+pub async fn together_remove(app: AppHandle, id: u64) -> Result<(), String> {
+    with_session(&app, move |s| s.remove(id)).await
+}
+
 #[tauri::command]
 pub async fn together_set(app: AppHandle, on: bool) -> Result<Status, String> {
     let (server, name) = config(&app);

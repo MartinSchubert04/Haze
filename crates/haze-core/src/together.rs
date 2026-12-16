@@ -7,13 +7,16 @@
 //! - Un archivo que este aparato tiene (misma clave, ver [`crate::song::file_key`]) suena
 //!   del disco.
 //! - Si no, se escucha del server tal cual es el archivo (sin recodificar). Si el server
-//!   tampoco lo tiene, el que lo puso lo sube como temporal (fuera de la musica del server)
-//!   y los demas lo van escuchando mientras sube.
+//!   tampoco lo tiene, el que lo agrego lo sube como temporal (fuera de la musica del
+//!   server, apenas lo agrega) y los demas lo van escuchando mientras sube.
 //! - YouTube lo abre cada uno directo.
 //!
-//! Cualquiera puede cambiar el tema, pausar o adelantar y les pasa a todos. "Siguiente"
-//! sobre un tema que puso otro lo resuelve el que lo puso (con su cola); cuando un tema
-//! termina, sigue la cola del que lo puso.
+//! La sala tiene su propia cola. Mientras esta vacia cada uno escucha lo suyo, sin nada
+//! en comun. Lo que alguien agrega a esa cola suena para todos (enseguida si no sonaba
+//! nada juntos, si no despues de lo que suena); cuando se termina la cola, cada uno vuelve
+//! a lo suyo donde lo dejo. Sobre lo que suena juntos cualquiera pausa, adelanta o pasa al
+//! siguiente y les pasa a todos; elegir otro tema de la musica propia sale de ese tema
+//! (los demas siguen) y se vuelve a entrar con el proximo de la cola.
 //!
 //! La sala guarda que suena, si suena y en que segundo estaba a cierta hora del server.
 //! Cada aparato pregunta seguido (el server contesta apenas cambia algo, o a los pocos
@@ -110,28 +113,40 @@ pub struct Member {
     pub name: String,
 }
 
+/// Un tema de la cola de la sala.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Entry {
+    /// Unico en la sala.
+    pub id: u64,
+    pub track: Track,
+    /// Quien lo agrego (id de miembro) y como se llama.
+    pub by: String,
+    pub name: String,
+    /// El server no tiene el archivo: lo tiene que subir `by`.
+    pub missing: bool,
+}
+
 /// La sala, como la manda el server.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Room {
     /// Sube con cualquier cambio (para esperar el proximo).
     pub seq: u64,
-    /// Sube con cada cambio de lo que suena.
+    /// Sube con cada cambio de lo que suena o de la cola.
     pub version: u64,
-    pub track: Option<Track>,
+    /// Lo que suena para todos; `None`: cada uno escucha lo suyo.
+    pub current: Option<Entry>,
+    /// Lo que sigue despues de `current`.
+    pub queue: Vec<Entry>,
     pub playing: bool,
-    /// Segundo del tema a la hora `at`.
+    /// Segundo de `current` a la hora `at`.
     pub position: f64,
     /// Hora del server, en ms epoch.
     pub at: i64,
-    /// Quien puso el tema.
-    pub by: String,
     pub members: Vec<Member>,
-    /// Pedidos de "siguiente" y "anterior" para el que puso el tema.
-    pub next: u64,
-    pub previous: u64,
-    /// El server no tiene el archivo: tiene que subirlo este (el que lo puso).
-    pub upload: Option<String>,
+    /// El ultimo id de [`Entry`] que se dio.
+    pub last_id: u64,
     /// Hora del server al contestar, en ms epoch.
     pub now: i64,
 }
@@ -149,19 +164,109 @@ impl Room {
     pub fn present(&self, member: &str) -> bool {
         self.members.iter().any(|m| m.id == member)
     }
+
+    fn current_is(&self, id: u64) -> bool {
+        self.current.as_ref().is_some_and(|e| e.id == id)
+    }
+
+    /// Pasa al siguiente de la cola, o a nada.
+    fn advance(&mut self, now: i64) {
+        self.current = if self.queue.is_empty() { None } else { Some(self.queue.remove(0)) };
+        self.position = 0.0;
+        self.at = now;
+        self.playing = self.current.is_some();
+        self.version += 1;
+    }
+
+    /// Aplica una orden de `member`. `has_audio`: si el server tiene ese archivo.
+    pub fn apply(&mut self, member: &str, act: Act, now: i64, has_audio: impl Fn(u64) -> bool) {
+        match act {
+            Act::Add { track } => {
+                self.last_id += 1;
+                let name = self.members.iter().find(|m| m.id == member).map(|m| m.name.clone()).unwrap_or_default();
+                let entry = Entry {
+                    id: self.last_id,
+                    missing: track.key != 0 && !has_audio(track.key),
+                    track,
+                    by: member.to_string(),
+                    name,
+                };
+                if self.current.is_none() {
+                    // No sonaba nada juntos: empieza ya para todos.
+                    self.current = Some(entry);
+                    self.position = 0.0;
+                    self.at = now;
+                    self.playing = true;
+                } else {
+                    self.queue.push(entry);
+                }
+                self.version += 1;
+            }
+            Act::Remove { id } => {
+                if self.current_is(id) {
+                    self.advance(now);
+                } else if self.queue.iter().any(|e| e.id == id) {
+                    self.queue.retain(|e| e.id != id);
+                    self.version += 1;
+                }
+            }
+            // Termino (o "siguiente"): lo manda cada uno, vale el primero.
+            Act::Skip { id } => {
+                if self.current_is(id) {
+                    self.advance(now);
+                }
+            }
+            Act::Playing { id, playing } => {
+                if self.current_is(id) && self.playing != playing {
+                    self.position = self.position_at(now);
+                    let duration = self.current.as_ref().map(|e| e.track.duration()).unwrap_or(0.0);
+                    // Terminado: "play" vuelve a empezar.
+                    if playing && duration > 0.0 && self.position >= duration {
+                        self.position = 0.0;
+                    }
+                    self.at = now;
+                    self.playing = playing;
+                    self.version += 1;
+                }
+            }
+            Act::Seek { id, position } => {
+                if self.current_is(id) {
+                    self.position = position.max(0.0);
+                    self.at = now;
+                    self.version += 1;
+                }
+            }
+            Act::Leave => {}
+        }
+    }
+
+    /// Saca lo que falta subir y el que lo tenia ya no esta: nadie lo podria escuchar.
+    pub fn drop_orphans(&mut self, now: i64) {
+        let gone = |e: &Entry, members: &[Member]| e.missing && !members.iter().any(|m| m.id == e.by);
+        let before = self.queue.len();
+        let members = self.members.clone();
+        self.queue.retain(|e| !gone(e, &members));
+        if self.queue.len() != before {
+            self.version += 1;
+        }
+        if self.current.as_ref().is_some_and(|e| gone(e, &members)) {
+            self.advance(now);
+        }
+    }
 }
 
 /// Lo que se le pide a la sala.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Act {
-    /// Poner un tema. Con `base`, solo si la sala sigue en esa version (al terminar un
-    /// tema lo pueden querer cambiar dos a la vez: gana el primero).
-    Track { track: Track, position: f64, playing: bool, base: Option<u64> },
-    Playing { playing: bool },
-    Seek { position: f64 },
-    Next,
-    Previous,
+    /// Agregar a la cola de la sala (si no suena nada juntos, empieza ya).
+    Add { track: Track },
+    /// Sacar de la cola (o cortar lo que suena).
+    Remove { id: u64 },
+    /// `id` termino o alguien paso al siguiente.
+    Skip { id: u64 },
+    Playing { id: u64, playing: bool },
+    Seek { id: u64, position: f64 },
     Leave,
 }
 
@@ -171,6 +276,20 @@ pub struct Request {
     pub member: String,
     pub name: String,
     pub act: Act,
+}
+
+/// Un tema de la cola, para mostrar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Item {
+    pub id: u64,
+    pub title: String,
+    pub artist: String,
+    pub thumb: Option<String>,
+    pub duration_ms: u64,
+    /// Quien lo agrego.
+    pub by: String,
+    pub mine: bool,
 }
 
 /// Como va, para mostrar.
@@ -183,6 +302,9 @@ pub struct Status {
     pub members: Vec<String>,
     /// Subiendo un tema para los demas.
     pub uploading: bool,
+    /// Lo que suena juntos y lo que sigue.
+    pub current: Option<Item>,
+    pub queue: Vec<Item>,
 }
 
 /// "100.64.0.7" → "http://100.64.0.7:7791". Varias separadas por comas, como en
@@ -292,7 +414,9 @@ mod client {
         state: Mutex<State>,
         /// Ordenes de aca mandandose: mientras, lo que llega de la sala es viejo.
         sending: Arc<AtomicUsize>,
+        /// Lo que ya se subio o se esta subiendo, y cuantos se estan subiendo.
         uploading: Mutex<HashSet<u64>>,
+        active: AtomicUsize,
     }
 
     #[derive(Default)]
@@ -302,10 +426,13 @@ mod client {
         /// Hora del server menos la de aca, en ms; y la vuelta mas corta con que se midio.
         offset: i64,
         best_rtt: Option<(i64, Instant)>,
-        /// Los pedidos de siguiente/anterior que ya se atendieron.
-        next: Option<u64>,
-        previous: Option<u64>,
         last_fix: Option<Instant>,
+        /// El tema de la sala que suena aca.
+        joined: Option<u64>,
+        /// El tema de la sala del que se salio esta persona (eligio algo suyo).
+        left: Option<u64>,
+        /// Ya se aviso que termino.
+        ended: Option<u64>,
         status: Status,
     }
 
@@ -320,8 +447,8 @@ mod client {
         }
     }
 
-    /// Entra a la sala de `server` (vacio no anda). Lo que suena aca pasa a la sala si la
-    /// sala no tenia nada; si tenia, aca suena lo de la sala.
+    /// Entra a la sala de `server` (las direcciones de [`servers`]). Hasta que alguien
+    /// agregue algo a la cola de la sala, aca sigue sonando lo de aca.
     pub fn start(server: &str, name: &str, player: SharedPlayer, host: impl Host) -> Session {
         let member = format!("{:x}", id_for(&format!("{name}|{:?}|{}", Instant::now(), now_ms())));
         let (tx, rx) = mpsc::channel::<Action>();
@@ -341,6 +468,7 @@ mod client {
             state: Mutex::new(State::default()),
             sending: Arc::new(AtomicUsize::new(0)),
             uploading: Mutex::new(HashSet::new()),
+            active: AtomicUsize::new(0),
         });
         // Cuenta desde que la orden sale del reproductor hasta que la sala contesta.
         let sending = inner.sending.clone();
@@ -364,8 +492,24 @@ mod client {
             self.inner.state.lock().unwrap().status.clone()
         }
 
-        /// Sale de la sala. Lo que suena sigue hasta que termina y despues vuelve la cola
-        /// de aca.
+        /// Agrega `song` a la cola de la sala. Espera la respuesta: no llamar desde un
+        /// hilo de async.
+        pub fn add(&self, song: &Song) -> Result<()> {
+            let track = Track::of(song).ok_or("Ese tema no se puede compartir")?;
+            let room = self.inner.send(Act::Add { track })?;
+            self.inner.on_room(room, true);
+            Ok(())
+        }
+
+        /// Saca un tema de la cola de la sala (o corta el que suena, para todos).
+        pub fn remove(&self, id: u64) -> Result<()> {
+            let room = self.inner.send(Act::Remove { id })?;
+            self.inner.on_room(room, true);
+            Ok(())
+        }
+
+        /// Sale de la sala. Lo que suena juntos sigue hasta que termina y despues vuelve
+        /// lo de aca.
         pub fn stop(&self) {
             self.finish(false);
         }
@@ -490,7 +634,7 @@ mod client {
         }
 
         fn send(&self, act: Act) -> Result<Room> {
-            let base = self.base().ok_or("sin sala")?;
+            let base = self.base().ok_or("Todavía no se encontró la sala")?;
             let req = Request { member: self.member.clone(), name: self.name.clone(), act };
             let sent = now_ms();
             let mut resp = self
@@ -501,8 +645,7 @@ mod client {
                 .build()
                 .send_json(&req)
                 .map_err(|e| e.to_string())?;
-            // 409: alguien cambio el tema antes; igual llega la sala como quedo.
-            if resp.status() != 200 && resp.status() != 409 {
+            if resp.status() != 200 {
                 return Err(format!("la sala contesto {}", resp.status()));
             }
             let room: Room = resp.body_mut().read_json().map_err(|e| e.to_string())?;
@@ -522,6 +665,7 @@ mod client {
                         }
                         None => {
                             self.set_status("away", |s| s.members.clear());
+                            self.lost();
                             self.sleep(Duration::from_secs(10));
                             continue;
                         }
@@ -534,11 +678,7 @@ mod client {
                 }
                 match self.get(if quick { None } else { since }) {
                     Ok(room) => {
-                        let first = since.is_none();
                         since = Some(room.seq);
-                        if first && room.track.is_none() {
-                            self.seed();
-                        }
                         self.on_room(room, false);
                     }
                     Err(_) => {
@@ -550,6 +690,15 @@ mod client {
             }
         }
 
+        /// Sin sala: si lo de la sala ya no suena, vuelve lo de aca (no queda mudo).
+        fn lost(&self) {
+            let mut p = self.player.blocking_lock();
+            if p.is_shared() && !p.state().playing {
+                p.leave_shared();
+                self.state.lock().unwrap().joined = None;
+            }
+        }
+
         fn sleep(&self, d: Duration) {
             let until = Instant::now() + d;
             while Instant::now() < until && !self.stop.load(Ordering::SeqCst) {
@@ -557,21 +706,7 @@ mod client {
             }
         }
 
-        /// La sala esta vacia: pasa a sonar lo que sonaba aca.
-        fn seed(self: &Arc<Self>) {
-            let (song, position, playing) = {
-                let p = self.player.blocking_lock();
-                let st = p.state();
-                let Some(song) = st.song else { return };
-                (song, p.live_position(), st.playing)
-            };
-            let Some(track) = Track::of(&song) else { return };
-            if let Ok(room) = self.send(Act::Track { track, position, playing, base: None }) {
-                self.on_room(room, true);
-            }
-        }
-
-        /// Las ordenes de la persona, a la sala.
+        /// Las ordenes de la persona sobre lo que suena juntos, a la sala.
         fn action_loop(self: Arc<Self>, rx: mpsc::Receiver<Action>) {
             while let Ok(action) = rx.recv() {
                 // Contado al salir del reproductor (ver `start`).
@@ -579,26 +714,24 @@ mod client {
                 if self.stop.load(Ordering::SeqCst) {
                     break;
                 }
-                let room = self.state.lock().unwrap().room.clone();
-                let act = match action {
-                    Action::Track { song, position, playing, auto } => match Track::of(&song) {
-                        Some(track) => Act::Track { track, position, playing, base: auto.then_some(room.version) },
-                        None => continue,
-                    },
-                    Action::Playing(playing) => Act::Playing { playing },
-                    Action::Seek(position) => Act::Seek { position },
-                    // El que puso el tema esta: que lo resuelva el. Si no, la cola de aca.
-                    Action::Next | Action::Previous if !(room.by != self.member && room.present(&room.by)) => {
-                        let mut p = self.player.blocking_lock();
-                        if action == Action::Next {
-                            p.next_own();
-                        } else {
-                            p.previous_own();
-                        }
-                        continue;
+                let joined = {
+                    let mut s = self.state.lock().unwrap();
+                    let joined = s.joined;
+                    if action == Action::Left {
+                        s.left = joined;
+                        s.joined = None;
                     }
-                    Action::Next => Act::Next,
-                    Action::Previous => Act::Previous,
+                    joined
+                };
+                let Some(id) = joined else { continue };
+                let act = match action {
+                    Action::Playing(playing) => Act::Playing { id, playing },
+                    Action::Seek(position) => Act::Seek { id, position },
+                    Action::Next | Action::Ended => {
+                        self.state.lock().unwrap().ended = Some(id);
+                        Act::Skip { id }
+                    }
+                    Action::Left => continue,
                 };
                 if let Ok(room) = self.send(act) {
                     self.on_room(room, true);
@@ -614,92 +747,113 @@ mod client {
             if !mine && self.sending.load(Ordering::SeqCst) > 0 {
                 return;
             }
-            let (next, previous) = {
+            {
                 let mut s = self.state.lock().unwrap();
                 if room.version < s.room.version {
                     return;
                 }
-                let next = s.next.is_some_and(|n| room.next > n);
-                let previous = s.previous.is_some_and(|n| room.previous > n);
-                s.next = Some(room.next);
-                s.previous = Some(room.previous);
                 s.room = room.clone();
-                (next, previous)
+            }
+            let item = |e: &Entry| Item {
+                id: e.id,
+                title: e.track.title.clone(),
+                artist: e.track.artist.clone(),
+                thumb: e.track.thumb.clone(),
+                duration_ms: e.track.duration_ms,
+                by: e.name.clone(),
+                mine: e.by == self.member,
             };
             let others: Vec<String> =
                 room.members.iter().filter(|m| m.id != self.member).map(|m| m.name.clone()).collect();
-            self.set_status("on", |s| s.members = others);
+            let current = room.current.as_ref().map(item);
+            let queue: Vec<Item> = room.queue.iter().map(item).collect();
+            self.set_status("on", |s| {
+                s.members = others;
+                s.current = current;
+                s.queue = queue;
+            });
 
-            // Pidieron siguiente/anterior sobre un tema que puse yo.
-            if room.by == self.member && (next || previous) {
-                let mut p = self.player.blocking_lock();
-                if next {
-                    p.next_own();
-                } else {
-                    p.previous_own();
-                }
-                return;
-            }
-            if room.upload.as_deref() == Some(self.member.as_str()) {
-                if let Some(track) = &room.track {
-                    self.upload(track);
+            // Lo que agrego esta persona y el server no tiene: se sube apenas se agrega.
+            for e in room.current.iter().chain(&room.queue) {
+                if e.missing && e.by == self.member {
+                    self.upload(&e.track);
                 }
             }
-            self.apply(&room);
+            if let Some(id) = self.apply(&room) {
+                // Ya termino y nadie lo aviso (la duracion no era exacta, o el motor no dijo
+                // nada): pasa al siguiente.
+                if let Ok(room) = self.send(Act::Skip { id }) {
+                    self.on_room(room, true);
+                }
+            }
         }
 
-        /// Pone aca lo que suena en la sala.
-        fn apply(&self, room: &Room) {
-            let Some(track) = &room.track else { return };
-            let Some(base) = self.base() else { return };
+        /// Pone aca lo que suena en la sala. Devuelve el tema si hay que avisar que termino.
+        fn apply(&self, room: &Room) -> Option<u64> {
+            let base = self.base()?;
             let now = self.server_now();
+            let mut p = self.player.blocking_lock();
+            let mut s = self.state.lock().unwrap();
+            let Some(entry) = &room.current else {
+                // Se termino la cola: cada uno vuelve a lo suyo.
+                s.joined = None;
+                s.left = None;
+                drop(s);
+                p.leave_shared();
+                return None;
+            };
+            if s.left == Some(entry.id) {
+                return None;
+            }
+            let track = &entry.track;
             let expected = room.position_at(now);
             let duration = track.duration();
-            let mut p = self.player.blocking_lock();
-            let st = p.state();
-            let same = st.song.as_ref().is_some_and(|s| track.is(s));
-            if !same {
-                // Ya termino en la sala (y nadie eligio otro): no se arranca de nuevo.
+            if s.joined != Some(entry.id) || !p.is_shared() {
+                // Ya termino en la sala: se espera el proximo.
                 if duration > 0.0 && expected >= duration {
-                    return;
+                    return (room.playing && expected > duration + 3.0 && s.ended != Some(entry.id)).then(|| {
+                        s.ended = Some(entry.id);
+                        entry.id
+                    });
                 }
                 let local = if track.key != 0 { self.host.local(track.key) } else { None };
                 let song = Arc::new(song_for(track, local, &base));
+                s.joined = Some(entry.id);
+                s.last_fix = Some(Instant::now());
+                drop(s);
                 p.play_shared(song, expected, room.playing);
-                self.state.lock().unwrap().last_fix = Some(Instant::now());
-                return;
+                return None;
             }
-            let ended = duration > 0.0 && expected >= duration - 0.5;
-            if ended {
-                // Lo puso otro y no eligio el siguiente: al rato sigue la cola de aca.
-                if room.playing && room.by != self.member && expected > duration + 3.0 && p.is_shared() {
-                    p.end_own();
-                }
-                return;
+            if duration > 0.0 && expected >= duration - 0.5 {
+                return (room.playing && expected > duration + 3.0 && s.ended != Some(entry.id)).then(|| {
+                    s.ended = Some(entry.id);
+                    entry.id
+                });
             }
+            let st = p.state();
             if st.playing != room.playing {
                 p.apply_playing(room.playing);
             }
             if st.buffering {
-                return;
+                return None;
             }
             let off = (p.live_position() - expected).abs();
-            let mut s = self.state.lock().unwrap();
             let recent = s.last_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(4));
             if off > TOLERANCE && (!recent || !room.playing) {
                 s.last_fix = Some(Instant::now());
                 drop(s);
                 p.apply_seek(expected);
             }
+            None
         }
 
-        /// Sube el archivo de lo que suena aca para los demas, una vez.
+        /// Sube un archivo de aca que agrego esta persona, una vez.
         fn upload(self: &Arc<Self>, track: &Track) {
             if !self.uploading.lock().unwrap().insert(track.key) {
                 return;
             }
             let opened = (|| {
-                let song = self.player.blocking_lock().state().song.filter(|s| track.is(s) && !s.path.starts_with("http"))?;
+                let song = self.host.local(track.key)?;
                 let base = self.base()?;
                 let (reader, size) = self.host.open(&song)?;
                 Some((base, reader, size))
@@ -708,6 +862,7 @@ mod client {
                 self.uploading.lock().unwrap().remove(&track.key);
                 return;
             };
+            self.active.fetch_add(1, Ordering::SeqCst);
             self.set_status("on", |s| s.uploading = true);
             let me = self.clone();
             let key = track.key;
@@ -729,7 +884,8 @@ mod client {
                     up.remove(&key);
                 }
                 drop(up);
-                me.set_status("on", |s| s.uploading = false);
+                let busy = me.active.fetch_sub(1, Ordering::SeqCst) > 1;
+                me.set_status("on", |s| s.uploading = busy);
             });
         }
     }
@@ -807,5 +963,72 @@ mod tests {
         assert_eq!(room.position_at(3_500), 12.5);
         let paused = Room { playing: false, ..room };
         assert_eq!(paused.position_at(3_500), 10.0);
+    }
+
+    fn track(key: u64) -> Track {
+        Track { key, duration_ms: 200_000, ..Default::default() }
+    }
+
+    fn keys(room: &Room) -> (Option<u64>, Vec<u64>) {
+        (room.current.as_ref().map(|e| e.track.key), room.queue.iter().map(|e| e.track.key).collect())
+    }
+
+    #[test]
+    fn the_room_queue_starts_right_away_then_waits_its_turn_and_empties() {
+        let mut room = Room::default();
+        room.apply("a", Act::Add { track: track(1) }, 1_000, |_| true);
+        assert_eq!(keys(&room), (Some(1), vec![]));
+        assert!(room.playing);
+        room.apply("b", Act::Add { track: track(2) }, 2_000, |_| true);
+        room.apply("a", Act::Add { track: track(3) }, 3_000, |_| true);
+        assert_eq!(keys(&room), (Some(1), vec![2, 3]));
+
+        // Los dos avisan que termino: pasa una sola vez.
+        let id = room.current.as_ref().unwrap().id;
+        room.apply("a", Act::Skip { id }, 200_000, |_| true);
+        room.apply("b", Act::Skip { id }, 200_100, |_| true);
+        assert_eq!(keys(&room), (Some(2), vec![3]));
+        assert_eq!(room.position_at(201_000), 1.0);
+
+        // Sacar el que sigue; despues se termina la cola y cada uno vuelve a lo suyo.
+        let three = room.queue[0].id;
+        room.apply("b", Act::Remove { id: three }, 202_000, |_| true);
+        let id = room.current.as_ref().unwrap().id;
+        room.apply("b", Act::Skip { id }, 203_000, |_| true);
+        assert_eq!(keys(&room), (None, vec![]));
+        assert!(!room.playing);
+    }
+
+    #[test]
+    fn pause_keeps_the_position_and_old_orders_do_nothing() {
+        let mut room = Room::default();
+        room.apply("a", Act::Add { track: track(1) }, 1_000, |_| true);
+        let id = room.current.as_ref().unwrap().id;
+        room.apply("b", Act::Playing { id, playing: false }, 6_000, |_| true);
+        assert_eq!((room.playing, room.position), (false, 5.0));
+        room.apply("a", Act::Playing { id, playing: true }, 60_000, |_| true);
+        assert_eq!(room.position_at(61_000), 6.0);
+        room.apply("a", Act::Seek { id, position: 100.0 }, 62_000, |_| true);
+        assert_eq!(room.position_at(62_500), 100.5);
+        // Sobre un tema que ya paso, no.
+        room.apply("a", Act::Seek { id: id + 7, position: 3.0 }, 62_500, |_| true);
+        room.apply("a", Act::Skip { id: id + 7 }, 62_500, |_| true);
+        assert_eq!((room.current.as_ref().map(|e| e.id), room.position_at(62_500)), (Some(id), 100.5));
+    }
+
+    #[test]
+    fn a_file_the_server_lacks_is_uploaded_by_whoever_added_it_or_dropped() {
+        let mut room = Room { members: vec![Member { id: "a".into(), name: "Martin".into() }], ..Default::default() };
+        room.apply("a", Act::Add { track: track(1) }, 0, |_| false);
+        room.apply("a", Act::Add { track: track(2) }, 0, |_| true);
+        let yt = Track { url: "https://youtu.be/x".into(), ..Default::default() };
+        room.apply("a", Act::Add { track: yt }, 0, |_| false);
+        let missing: Vec<bool> = room.current.iter().chain(&room.queue).map(|e| e.missing).collect();
+        assert_eq!(missing, [true, false, false]);
+        assert_eq!(room.current.as_ref().unwrap().name, "Martin");
+        // Se fue sin subirlo: nadie lo podria escuchar.
+        room.members.clear();
+        room.drop_orphans(5_000);
+        assert_eq!(keys(&room), (Some(2), vec![0]));
     }
 }

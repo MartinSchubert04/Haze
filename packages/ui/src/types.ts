@@ -115,8 +115,23 @@ export type TogetherStatus = {
   state: "off" | "connecting" | "on" | "away";
   /** Los otros que están en la sala. */
   members: string[];
-  /** Subiendo el tema que suena para los demás. */
+  /** Subiendo un tema de la cola para los demás. */
   uploading: boolean;
+  /** Lo que suena para todos (null: cada uno escucha lo suyo) y lo que sigue. */
+  current: TogetherItem | null;
+  queue: TogetherItem[];
+};
+
+/** Un tema de la cola de escuchar juntos. */
+export type TogetherItem = {
+  id: number;
+  title: string;
+  artist: string;
+  thumb: string | null;
+  durationMs: number;
+  /** Quién lo agregó. */
+  by: string;
+  mine: boolean;
 };
 
 /** Una descarga de yt-dlp. */

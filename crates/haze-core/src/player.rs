@@ -37,17 +37,19 @@ pub trait Engine: Send {
     fn reopen_audio(&self) {}
 }
 
-/// Lo que hizo quien usa este Haze, para escuchar juntos ([`crate::together`]). Son solo
-/// las ordenes de la persona: lo que llega de la sala se aplica sin volver a avisar.
+/// Lo que hizo quien usa este Haze sobre un tema de la sala ([`crate::together`]). Son
+/// solo las ordenes de la persona: lo que llega de la sala se aplica sin volver a avisar,
+/// y con lo propio no se avisa nada.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Empezo otro tema: elegido a mano o, con `auto`, el que seguia al terminar otro.
-    Track { song: Arc<Song>, position: f64, playing: bool, auto: bool },
     Playing(bool),
     Seek(f64),
-    /// "Siguiente" o "anterior" sobre un tema que puso otro: lo resuelve el que lo puso.
+    /// "Siguiente": el proximo de la cola de la sala.
     Next,
-    Previous,
+    /// Termino aca.
+    Ended,
+    /// Eligio algo suyo: sale de este tema de la sala (los demas siguen).
+    Left,
 }
 
 const NO_AUDIO: &str = "No hay salida de audio: revisá que haya parlantes o auriculares conectados.";
@@ -148,12 +150,12 @@ pub struct Player {
     silent_ticks: u32,
     /// Escuchando juntos: por aca salen las ordenes de la persona.
     together: Option<Box<dyn Fn(Action) + Send>>,
-    /// Lo que suena vino de la sala (lo puso otro) y no esta en la cola de aca.
+    /// Lo que suena vino de la sala y no esta en la cola de aca.
     shared: bool,
+    /// Donde iba y si sonaba lo de aca cuando empezo lo de la sala, para volver.
+    own: Option<(f64, bool)>,
     /// Aplicando lo que dijo la sala: no se avisa de vuelta.
     quiet: bool,
-    /// El tema que se carga ahora es el que seguia al terminar otro.
-    auto: bool,
     /// Cuando se supo `position` (para estimarla entre un aviso del motor y el otro).
     position_at: Instant,
 }
@@ -194,8 +196,8 @@ impl Player {
                 silent_ticks: 0,
                 together: None,
                 shared: false,
+                own: None,
                 quiet: false,
-                auto: false,
                 position_at: Instant::now(),
             },
             rx,
@@ -249,8 +251,9 @@ impl Player {
         self.publish();
     }
 
+    /// Avisa a la sala; solo sobre lo que suena de la sala.
     fn emit(&self, action: Action) {
-        if self.quiet {
+        if self.quiet || !self.shared {
             return;
         }
         if let Some(send) = &self.together {
@@ -281,8 +284,11 @@ impl Player {
 
     /// Carga en el motor la entrada actual de la cola.
     fn load_current(&mut self, start: f64) {
-        self.shared = false;
-        let auto = std::mem::take(&mut self.auto);
+        if self.shared {
+            self.emit(Action::Left);
+            self.shared = false;
+            self.own = None;
+        }
         let Some(entry) = self.queue.current().cloned() else {
             self.state.song = None;
             self.state.playing = false;
@@ -304,7 +310,6 @@ impl Player {
         self.start_paused = false;
         self.queue_changed();
         self.save_session();
-        self.emit(Action::Track { song: entry.song.clone(), position: start, playing: self.state.playing, auto });
     }
 
     // ---------------------------------------------------------------- comandos
@@ -382,25 +387,23 @@ impl Player {
     }
 
     pub fn next(&mut self) {
-        if self.shared && self.together.is_some() && !self.quiet {
+        if self.shared && self.together.is_some() {
             return self.emit(Action::Next);
+        }
+        if self.shared {
+            // Ya fuera de la sala: vuelve lo de aca.
+            return self.leave_shared();
         }
         self.advance(true);
     }
 
     /// Pasados 3 segundos, "anterior" vuelve al principio del tema.
     pub fn previous(&mut self) {
-        if self.position > 3.0 {
+        // Lo de la sala no tiene anterior: vuelve al principio (para todos).
+        if self.position > 3.0 || self.shared {
             self.seek(0.0);
             return;
         }
-        if self.shared && self.together.is_some() && !self.quiet {
-            return self.emit(Action::Previous);
-        }
-        self.previous_own();
-    }
-
-    fn back(&mut self) {
         let Some(cur) = self.queue.current_index else { return };
         if cur == 0 {
             self.seek(0.0);
@@ -411,15 +414,7 @@ impl Player {
     }
 
     fn advance(&mut self, manual: bool) {
-        let Some(cur) = self.queue.current_index else {
-            if self.shared {
-                // Lo de la sala termino y aca no hay cola: queda parado.
-                self.state.playing = false;
-                self.publish();
-            }
-            return;
-        };
-        self.auto = !manual;
+        let Some(cur) = self.queue.current_index else { return };
         if !manual && self.state.repeat == "one" {
             self.load_current(0.0);
             return;
@@ -439,7 +434,6 @@ impl Player {
             self.load_current(0.0);
         } else {
             // Fin de la lista: queda la ultima cargada, parada al principio.
-            self.auto = false;
             self.state.playing = false;
             self.position = 0.0;
             self.publish();
@@ -626,9 +620,12 @@ impl Player {
             }
             EngineEvent::Ended => {
                 if self.shared && self.together.is_some() {
-                    // Lo que sigue lo elige el que puso el tema (ver `together`).
+                    // Lo que sigue lo dice la sala (ver `together`).
                     self.state.playing = false;
                     self.publish();
+                    self.emit(Action::Ended);
+                } else if self.shared {
+                    self.leave_shared();
                 } else {
                     self.advance(false);
                 }
@@ -680,21 +677,26 @@ impl Player {
     // ---------------------------------------------------------------- juntos
 
     /// Prende (con el canal por donde salen las ordenes) o apaga escuchar juntos. Al
-    /// apagarlo, lo que sonaba de la sala sigue hasta que termina y despues vuelve la
-    /// cola de aca.
+    /// apagarlo, lo que sonaba de la sala sigue hasta que termina y despues vuelve lo de
+    /// aca.
     pub fn set_together(&mut self, send: Option<Box<dyn Fn(Action) + Send>>) {
         self.together = send;
     }
 
-    /// Lo que suena lo puso otro en la sala.
+    /// Lo que suena es de la sala.
     pub fn is_shared(&self) -> bool {
         self.shared
     }
 
-    /// Suena un tema de la sala, sin tocar la cola de aca.
+    /// Suena un tema de la sala, sin tocar la cola de aca (se vuelve con
+    /// [`Player::leave_shared`]).
     pub fn play_shared(&mut self, song: Arc<Song>, position: f64, playing: bool) {
+        if !self.shared {
+            self.own = Some((self.live_position(), self.state.playing));
+        }
         self.shared = true;
         self.position = position.max(0.0);
+        self.position_at = Instant::now();
         self.state.duration = song.duration_ms as f64 / 1000.0;
         self.state.error = None;
         self.state.buffering = true;
@@ -704,6 +706,28 @@ impl Player {
         self.state.song = Some(song);
         self.state.playing = playing;
         self.publish();
+    }
+
+    /// Se termino lo de la sala: vuelve lo de aca donde estaba, sonando o en pausa como
+    /// estaba.
+    pub fn leave_shared(&mut self) {
+        if !self.shared {
+            return;
+        }
+        self.shared = false;
+        let (position, playing) = self.own.take().unwrap_or((0.0, false));
+        if self.queue.current().is_some() {
+            self.start_paused = !playing;
+            self.load_current(position);
+        } else {
+            self.state.song = None;
+            self.state.playing = false;
+            self.position = 0.0;
+            if let Some(e) = &self.engine {
+                e.stop();
+            }
+            self.publish();
+        }
     }
 
     /// Pausa o sigue porque lo dijo la sala.
@@ -718,24 +742,6 @@ impl Player {
         self.quiet = true;
         self.seek(seconds);
         self.quiet = false;
-    }
-
-    /// "Siguiente" con la cola de aca, aunque lo que suena sea de la sala.
-    pub fn next_own(&mut self) {
-        self.advance(true);
-    }
-
-    pub fn previous_own(&mut self) {
-        if self.shared {
-            // Volver a lo que sonaba aca antes del tema de la sala.
-            return self.load_current(0.0);
-        }
-        self.back();
-    }
-
-    /// Termino un tema de la sala y el que lo puso no eligio otro: sigue la cola de aca.
-    pub fn end_own(&mut self) {
-        self.advance(false);
     }
 
     // ---------------------------------------------------------------- sesion
@@ -754,8 +760,8 @@ impl Player {
                 })
                 .collect(),
             current: self.queue.current_index,
-            // Lo de la sala no es de esta cola.
-            position: if self.shared { 0.0 } else { self.position },
+            // Lo de la sala no es de esta cola: se guarda donde iba lo de aca.
+            position: if self.shared { self.own.map_or(0.0, |o| o.0) } else { self.position },
         };
         if let Ok(json) = serde_json::to_vec(&session) {
             let _ = std::fs::write(&self.session_path, json);
@@ -1011,31 +1017,13 @@ mod tests {
     }
 
     #[test]
-    fn together_sends_what_the_person_does_and_marks_what_follows_an_end() {
-        let (mut p, _log, _rx) = player("all");
-        let sent = together(&mut p);
-        p.play_context((1..=2).map(song).collect(), 0, String::new());
-        p.set_paused(true);
-        p.seek(30.0);
-        p.on_event(EngineEvent::Ended);
-        let sent = std::mem::take(&mut *sent.lock().unwrap());
-        assert_eq!(
-            sent,
-            vec![
-                Action::Track { song: song(1), position: 0.0, playing: true, auto: false },
-                Action::Playing(false),
-                Action::Seek(30.0),
-                Action::Track { song: song(2), position: 0.0, playing: true, auto: true },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_song_from_the_room_plays_outside_the_queue_and_waits_at_the_end() {
+    fn a_song_from_the_room_interrupts_and_then_everything_goes_back_as_it_was() {
         let (mut p, log, _rx) = player("all");
         let sent = together(&mut p);
-        p.play_context((1..=3).map(song).collect(), 0, String::new());
-        sent.lock().unwrap().clear();
+        p.play_context((1..=3).map(song).collect(), 1, String::new());
+        p.seek(40.0);
+        // Con lo de aca no se avisa nada a la sala.
+        assert!(sent.lock().unwrap().is_empty());
         log.take();
 
         p.play_shared(song(9), 12.0, true);
@@ -1043,22 +1031,46 @@ mod tests {
         p.apply_seek(20.0);
         assert_eq!(log.take(), vec!["load /m/9.mp3 12 false", "pause true", "seek 20"]);
         assert!(sent.lock().unwrap().is_empty(), "lo de la sala no vuelve a la sala");
-        assert_eq!(p.queue_view().current_index, Some(0));
+        assert_eq!(p.queue_view().current_index, Some(1));
 
-        // "Siguiente" sobre lo de otro lo resuelve el que lo puso.
+        // Lo que hace la persona sobre lo de la sala si va a la sala.
+        p.set_paused(false);
+        p.seek(30.0);
         p.next();
-        assert_eq!(sent.lock().unwrap().pop(), Some(Action::Next));
+        p.previous();
         assert_eq!(playing(&p), Some(9));
-        // Al terminar no sigue solo: espera a la sala.
         p.on_event(EngineEvent::Ended);
         assert_eq!(playing(&p), Some(9));
         assert!(!p.state().playing);
-        // Si nadie eligio, sigue la cola de aca.
-        p.end_own();
-        assert_eq!(playing(&p), Some(2));
-        assert!(matches!(sent.lock().unwrap().pop(), Some(Action::Track { auto: true, .. })));
+        assert_eq!(
+            std::mem::take(&mut *sent.lock().unwrap()),
+            vec![Action::Playing(true), Action::Seek(30.0), Action::Next, Action::Seek(0.0), Action::Ended]
+        );
 
-        // Saliendo de la sala, un tema de la sala sigue la cola de aca al terminar.
+        // Se termino la cola de la sala: vuelve lo de aca donde estaba, sonando.
+        log.take();
+        p.leave_shared();
+        assert_eq!(playing(&p), Some(2));
+        assert!(p.state().playing);
+        // (40 y lo poco que siguio sonando antes de que empezara lo de la sala)
+        let log = log.take();
+        assert!(log.len() == 1 && log[0].starts_with("load /m/2.mp3 40") && log[0].ends_with("false"), "{log:?}");
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn choosing_something_of_your_own_leaves_the_room_song() {
+        let (mut p, _log, _rx) = player("all");
+        let sent = together(&mut p);
+        p.play_context((1..=3).map(song).collect(), 0, String::new());
+        p.set_paused(true);
+        p.play_shared(song(9), 0.0, true);
+        p.jump(2);
+        assert_eq!(sent.lock().unwrap().pop(), Some(Action::Left));
+        assert_eq!(playing(&p), Some(3));
+        assert!(!p.is_shared());
+
+        // Ya fuera de la sala, lo de la sala sigue hasta el final y vuelve lo de aca.
         p.play_shared(song(9), 0.0, true);
         p.set_together(None);
         p.on_event(EngineEvent::Ended);

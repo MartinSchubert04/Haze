@@ -77,7 +77,7 @@ class Store {
   userdata = $state.raw<UserData>({ lists: [], removed: [] });
   syncReport = $state.raw<SyncReport>({ status: "", at: 0, downloaded: 0, uploaded: 0, failed: 0, error: null });
   syncProgress = $state<{ done: number; total: number } | null>(null);
-  together = $state<TogetherStatus>({ state: "off", members: [], uploading: false });
+  together = $state<TogetherStatus>({ state: "off", members: [], uploading: false, current: null, queue: [] });
   settings = $state<Settings | null>(null);
   player = $state<PlayerState>(emptyState);
   scanning = $state(false);
@@ -329,8 +329,31 @@ class Store {
     if (this.ready && before.state === "on" && next.state === "on") {
       for (const n of next.members.filter((m) => !before.members.includes(m))) this.toast(`${n} joined to listen together`);
       for (const n of before.members.filter((m) => !next.members.includes(m))) this.toast(`${n} left`);
+      // Lo que agregan los demas a la cola de la sala.
+      const had = new Set([before.current, ...before.queue].filter((i) => i).map((i) => i!.id));
+      for (const i of [next.current, ...next.queue]) if (i && !i.mine && !had.has(i.id)) this.toast(`${i.by} added "${i.title}"`);
     }
     this.together = next;
+  }
+
+  /** Agrega a la cola de la sala: suena para todos (enseguida si no sonaba nada juntos). */
+  async togetherAdd(song: Song) {
+    const now = !this.together.current;
+    try {
+      await api.togetherAdd(song);
+      this.toast(now ? "Playing for everyone" : "Added to the together queue");
+    } catch (e) {
+      console.error(e);
+      this.toast("Couldn't add it to the room", "error");
+    }
+  }
+
+  async togetherRemove(id: number) {
+    try {
+      await api.togetherRemove(id);
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   async setTogetherOn(on: boolean) {

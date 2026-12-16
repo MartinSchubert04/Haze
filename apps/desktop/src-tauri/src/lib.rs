@@ -1179,6 +1179,8 @@ pub fn run() {
             sync::userdata_edit,
             sync::sync_now,
             together::together_set,
+            together::together_add,
+            together::together_remove,
         ])
         .build(tauri::generate_context!())
         .expect("no se pudo iniciar la app")

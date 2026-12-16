@@ -58,3 +58,18 @@ export function togetherLine(t: { state: string; members: string[]; uploading: b
       return "Apagado";
   }
 }
+
+/** Las direcciones del server de sincronizar (separadas por comas en `settings.json`) en
+ * dos: la de la red de casa (una IP privada) y la de fuera (Tailscale). */
+export function splitServers(server: string): { home: string; remote: string } {
+  const all = server.split(/[,;\s]+/).filter(Boolean);
+  const local = (a: string) => /^(https?:\/\/)?(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost)/i.test(a);
+  let home = all.filter(local);
+  if (!home.length && all.length > 1) home = all.slice(0, 1);
+  return { home: home.join(", "), remote: all.filter((a) => !home.includes(a)).join(", ") };
+}
+
+/** Lo contrario de `splitServers`: las dos, como se guardan. */
+export function joinServers(home: string, remote: string): string {
+  return [home.trim(), remote.trim()].filter(Boolean).join(", ");
+}

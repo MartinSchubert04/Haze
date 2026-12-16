@@ -118,21 +118,34 @@ fn two_players_listen_together() {
         ..a_song.clone()
     };
 
+    let mine = song("/b/propio.mp3", 1234);
+    let own_a = song("/a/propio.mp3", 99);
+
     let (pa, la) = player("a");
     let (pb, lb) = player("b");
-    pa.blocking_lock().play_context(vec![Arc::new(a_song.clone()), Arc::new(yt.clone())], 0, "A".into());
+    pa.blocking_lock().play_context(vec![Arc::new(own_a.clone())], 0, "A".into());
+    pb.blocking_lock().play_context(vec![Arc::new(mine.clone())], 0, "B".into());
+    pb.blocking_lock().seek(30.0);
 
     let sa = Arc::new(Mutex::new(Status::default()));
     let sb = Arc::new(Mutex::new(Status::default()));
     let a = together::start(&server, "Martin", pa.clone(), Fake { songs: vec![a_song.clone()], status: sa.clone() });
-    wait("A entra", || sa.lock().unwrap().state == "on");
     let b = together::start(&server, "Machu", pb.clone(), Fake { songs: vec![], status: sb.clone() });
-
-    // B escucha el tema de A desde el server; A lo sube.
-    let url = format!("{base}/together/audio/{}", a_song.file_key());
-    wait("B carga el tema de A", || lb.has(|l| l.starts_with(&format!("load {url} "))));
     wait("A ve a B", || sa.lock().unwrap().members == ["Machu"]);
     wait("B ve a A", || sb.lock().unwrap().members == ["Martin"]);
+    // Entrar no cambia nada: cada uno con lo suyo.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!lb.has(|l| l.contains("/together/audio/")));
+    assert!(!pa.blocking_lock().is_shared() && !pb.blocking_lock().is_shared());
+
+    // A agrega a la cola de la sala un tema que solo tiene A: suena ya para los dos (B
+    // desde el server, mientras A lo sube); despues el de YouTube.
+    a.add(&a_song).unwrap();
+    a.add(&yt).unwrap();
+    let url = format!("{base}/together/audio/{}", a_song.file_key());
+    wait("B carga el tema de A", || lb.has(|l| l.starts_with(&format!("load {url} "))));
+    wait("A tambien (del disco)", || la.has(|l| l.starts_with(&format!("load {} ", a_song.path))));
+    wait("la cola de la sala", || sb.lock().unwrap().queue.len() == 1 && sb.lock().unwrap().current.as_ref().is_some_and(|c| c.by == "Martin" && !c.mine));
 
     let agent = ureq::agent();
     let mut got = Vec::new();
@@ -144,7 +157,11 @@ fn two_players_listen_together() {
     resp.into_body().into_reader().read_to_end(&mut part).unwrap();
     assert!(part == bytes[1000..2000]);
 
-    // Lo que hace B le pasa a A.
+    // Los motores avisan que cargaron (el de mentira no lo hace solo).
+    pa.blocking_lock().on_event(haze_core::player::EngineEvent::Loaded);
+    pb.blocking_lock().on_event(haze_core::player::EngineEvent::Loaded);
+
+    // Lo que hace B sobre lo de la sala le pasa a A.
     pb.blocking_lock().set_paused(true);
     wait("A pausa", || la.has(|l| l == "pause true"));
     pb.blocking_lock().seek(50.0);
@@ -152,10 +169,24 @@ fn two_players_listen_together() {
     pb.blocking_lock().set_paused(false);
     wait("A sigue", || la.has(|l| l == "pause false"));
 
-    // "Siguiente" en B lo resuelve la cola de A, y B lo sigue.
-    pb.blocking_lock().next();
-    wait("A pasa al siguiente", || la.has(|l| l.starts_with("load https://www.youtube.com/watch?v=e2e")));
+    // Termina en A (y B un poco despues): sigue el proximo de la cola, una sola vez.
+    pa.blocking_lock().on_event(haze_core::player::EngineEvent::Ended);
+    pb.blocking_lock().on_event(haze_core::player::EngineEvent::Ended);
+    wait("A pasa al de YouTube", || la.has(|l| l.starts_with("load https://www.youtube.com/watch?v=e2e 0")));
     wait("B tambien", || lb.has(|l| l.starts_with("load https://www.youtube.com/watch?v=e2e")));
+    wait("ya no queda cola", || sb.lock().unwrap().queue.is_empty());
+
+    // "Siguiente" en B con la cola vacia: cada uno vuelve a lo suyo, B donde estaba.
+    pb.blocking_lock().next();
+    // (30 y lo que siguio sonando hasta que empezo lo de la sala, sonando como estaba)
+    wait("B vuelve a lo suyo", || {
+        lb.has(|l| {
+            let p: Option<f64> = l.strip_prefix("load /b/propio.mp3 ").and_then(|r| r.strip_suffix(" false")).and_then(|n| n.parse().ok());
+            p.is_some_and(|p| (30.0..40.0).contains(&p))
+        })
+    });
+    wait("A tambien", || !pa.blocking_lock().is_shared());
+    assert_eq!(pa.blocking_lock().state().song.map(|s| s.path.clone()), Some(own_a.path.clone()));
 
     // A se va: B queda solo.
     a.stop();

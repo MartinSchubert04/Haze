@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { GripVertical, X, AudioLines } from "@lucide/svelte";
+  import { GripVertical, X, AudioLines, Users } from "@lucide/svelte";
   import { api, type QueueEntry, type QueueView } from "../api";
   import { store } from "../store.svelte";
   import { songMenu } from "../menu.svelte";
@@ -15,6 +15,8 @@
   });
 
   const cur = $derived(q?.currentIndex ?? -1);
+  const t = $derived(store.together);
+  const shared = $derived(t.state === "on" ? [t.current, ...t.queue].filter((i) => i !== null) : []);
   const upcoming = $derived(q ? q.entries.map((e, i) => ({ e, i })).filter(({ i }) => i > cur) : []);
   const queued = $derived(upcoming.filter(({ e }) => e.ephemeral));
   const rest = $derived(upcoming.filter(({ e }) => !e.ephemeral));
@@ -69,6 +71,24 @@
     <h1 class="page-title">Cola</h1>
     <div class="page-sub">Arrastrá para reordenar. Lo que encolás a mano suena antes de seguir con {q?.context || "la lista"}.</div>
 
+    {#if shared.length}
+      <div class="label together"><Users size={14} /> Juntos</div>
+      <div class="hint">Suena para todos los de la sala. Cuando se termina, cada uno vuelve a lo suyo.</div>
+      <div class="list" role="list">
+        {#each shared as item, k (item.id)}
+          <div class="row shared" role="listitem">
+            <span class="grip">{#if k === 0 && t.current}<span class="eq" class:paused={!store.player.playing}><AudioLines size={16} /></span>{/if}</span>
+            <div class="txt">
+              <div class="t ellipsis" class:accent={k === 0 && t.current}>{item.title}</div>
+              <div class="a ellipsis">{item.artist || "Desconocido"} · {item.mine ? "lo agregaste vos" : `lo agregó ${item.by}`}</div>
+            </div>
+            <span class="dur">{item.durationMs ? time(item.durationMs / 1000) : ""}</span>
+            <button class="icon-btn rm" title={k === 0 && t.current ? "Cortarlo para todos" : "Sacar de la cola de juntos"} onclick={() => store.togetherRemove(item.id)}><X size={16} /></button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     {#if !q || q.entries.length === 0}
       <div class="empty">
         <h3>No hay nada sonando</h3>
@@ -121,6 +141,23 @@
     color: var(--text-3);
     text-transform: uppercase;
     letter-spacing: 0.06em;
+  }
+  .together {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--accent);
+  }
+  .hint {
+    color: var(--text-3);
+    font-size: 12.5px;
+    margin: -4px 0 8px;
+  }
+  .row.shared {
+    padding: 8px 8px 8px 4px;
+  }
+  .row.shared .eq {
+    padding: 0;
   }
   .row-label {
     display: flex;

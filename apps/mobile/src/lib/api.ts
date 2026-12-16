@@ -11,12 +11,13 @@ import type {
   Settings,
   Song,
   SyncReport,
+  TogetherItem,
   TogetherStatus,
   UserData,
   UserOp,
 } from "@haze/ui/types";
 
-export type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Removed, Settings, Song, SyncReport, TogetherStatus, UserData, UserOp };
+export type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Removed, Settings, Song, SyncReport, TogetherItem, TogetherStatus, UserData, UserOp };
 
 export type UpdateInfo = { version: string; status: "downloading" | "ready"; progress: number };
 
@@ -84,6 +85,9 @@ export const api = {
   syncNow: () => invoke("sync_now"),
   /** Join or leave the listen-together room. */
   togetherSet: (on: boolean) => invoke<TogetherStatus>("together_set", { on }),
+  /** Agrega a la cola de la sala: suena para todos. */
+  togetherAdd: (song: Song) => invoke<void>("together_add", { song }),
+  togetherRemove: (id: number) => invoke<void>("together_remove", { id }),
 };
 
 /** URL de la tapa: la miniatura remota o la del archivo (la sirve Rust desde MediaStore). */
