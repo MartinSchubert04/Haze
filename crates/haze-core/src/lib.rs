@@ -1,7 +1,7 @@
 //! Nucleo de Haze, compartido entre escritorio y Android: la cola, los ajustes y la
 //! logica del reproductor. No sabe nada de Tauri ni de como suena el audio: eso lo pone
 //! cada app implementando [`player::Engine`] y [`player::Listener`]. Con la feature
-//! `mqtt`, tambien el puente con Home Assistant; con `sync`, sincronizar con el server.
+//! `mqtt`, tambien el puente con Home Assistant; con `sync`, sincronizar con el server y escuchar juntos.
 
 #[cfg(feature = "library")]
 pub mod library;
@@ -12,6 +12,7 @@ pub mod queue;
 pub mod settings;
 pub mod song;
 pub mod sync;
+pub mod together;
 pub mod userdata;
 pub mod youtube;
 

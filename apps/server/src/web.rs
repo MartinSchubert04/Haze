@@ -21,6 +21,10 @@
 //! - `POST /api/user/{user}`       juntarlas con las de un aparato: devuelve lo junto
 //!
 //! Sin login: es solo para la red de casa (el puerto no se abre en el router).
+//!
+//! Escuchar juntos (`together.rs`) va en otro puerto (`HAZE_TOGETHER_PORT`, 7791) con solo
+//! lo suyo: asi se le puede dar acceso por Tailscale a alguien de afuera sin abrirle la
+//! biblioteca, las listas ni la subida a la musica.
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -47,6 +51,8 @@ use tower::ServiceExt;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeFile;
 use tracing::{error, info, warn};
+
+mod together;
 
 /// Cada cuanto se vuelve a mirar la carpeta (lo que no cambio no se abre de nuevo).
 const RESCAN: Duration = Duration::from_secs(15 * 60);
@@ -97,6 +103,8 @@ pub struct Web {
     http: reqwest::Client,
     /// Uno a la vez juntando listas: dos aparatos al mismo tiempo no se pisan.
     users: tokio::sync::Mutex<()>,
+    /// Escuchar juntos.
+    room: together::Hub,
 }
 
 type Shared = Arc<Web>;
@@ -108,11 +116,14 @@ pub async fn start() {
     let data = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| "/data".into()));
     let port: u16 = std::env::var("HAZE_WEB_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7790);
     let bind = std::env::var("HAZE_WEB_BIND").unwrap_or_else(|_| "0.0.0.0".into());
+    let together_port: u16 =
+        std::env::var("HAZE_TOGETHER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(haze_core::together::PORT);
     let _ = std::fs::create_dir_all(data.join("covers"));
 
     let mut library = Library::default();
     library.set(Library::load_cache(&data.join("library.json")));
     let (save_tx, save_rx) = tokio::sync::mpsc::unbounded_channel();
+    let room = together::Hub::new(data.join("together"));
     let web = Arc::new(Web {
         music_norm: normalize(&music),
         music,
@@ -124,9 +135,12 @@ pub async fn start() {
         save_tx,
         http: reqwest::Client::new(),
         users: tokio::sync::Mutex::new(()),
+        room,
     });
     tokio::spawn(rescan_loop(web.clone()));
     tokio::spawn(save_worker(web.clone(), save_rx));
+
+    tokio::spawn(together::serve(web.clone(), format!("{bind}:{together_port}")));
 
     let app = Router::new()
         .route("/api/health", get(health))
@@ -255,7 +269,11 @@ struct CoverQuery {
 /// La tapa achicada: las de los archivos llegan a 3000 px y la tele decodifica por CPU.
 async fn cover(State(web): State<Shared>, Path(id): Path<u64>, Query(q): Query<CoverQuery>) -> Response {
     let Some(song) = song(&web, id) else { return StatusCode::NOT_FOUND.into_response() };
-    let side = q.s.unwrap_or(600).clamp(96, 1200);
+    cover_of(&web, song, q.s).await
+}
+
+async fn cover_of(web: &Web, song: Arc<Song>, side: Option<u32>) -> Response {
+    let side = side.unwrap_or(600).clamp(96, 1200);
     // Por archivo: el mismo tema en varias carpetas comparte la tapa.
     let cached = web.data.join("covers").join(format!("{}-{side}.jpg", song.file_key()));
     let res = tokio::task::spawn_blocking(move || -> Option<(Vec<u8>, String)> {

@@ -1,7 +1,7 @@
 <script lang="ts">
   // El engranaje de Canciones: al tocarlo gira y despliega un menu chico con Ajustes,
-  // Sincronizar y Actualizar. Sync y Update actuan de una y avisan con un toast.
-  import { Settings as SettingsIcon, SlidersHorizontal, RefreshCw, Download, CircleArrowUp } from "@lucide/svelte";
+  // Sincronizar, Escuchar juntos y Actualizar. Actuan de una y avisan con un toast.
+  import { Settings as SettingsIcon, SlidersHorizontal, RefreshCw, Download, CircleArrowUp, Users } from "@lucide/svelte";
   import { ripple } from "../ripple";
   import { store } from "../store.svelte";
 
@@ -59,6 +59,14 @@
         <span class="text">
           <span class="name">Sync</span>
           <span class="sub">{syncing ? "Syncing…" : syncOn ? "With the home server" : "Off"}</span>
+        </span>
+      </button>
+      <button class="item" role="menuitem" use:ripple onclick={() => run(() => store.setTogetherOn(store.together.state === "off"))}>
+        <span class="ripple-host"></span>
+        <Users size={20} class={store.together.state === "on" ? "ready" : ""} />
+        <span class="text">
+          <span class="name">{store.together.state === "off" ? "Listen together" : "Stop listening together"}</span>
+          <span class="sub">{store.together.state === "off" ? "Same song, same time, with someone else" : store.togetherLine}</span>
         </span>
       </button>
       <button class="item" role="menuitem" use:ripple onclick={() => run(() => store.checkUpdate())}>

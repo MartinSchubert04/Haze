@@ -42,3 +42,19 @@ export function normalizeSearch(text: string): string {
 export function isUrl(text: string): boolean {
   return /^https?:\/\/\S+$/i.test(text.trim());
 }
+
+/** Cómo va escuchar juntos, en una línea. */
+export function togetherLine(t: { state: string; members: string[]; uploading: boolean }): string {
+  switch (t.state) {
+    case "connecting":
+      return "Buscando la sala…";
+    case "away":
+      return "No se encontró la sala: se sigue intentando";
+    case "on": {
+      const who = t.members.length ? `Escuchando con ${t.members.join(", ")}` : "En la sala, esperando a alguien";
+      return t.uploading ? `${who} · pasándoles el tema` : who;
+    }
+    default:
+      return "Apagado";
+  }
+}

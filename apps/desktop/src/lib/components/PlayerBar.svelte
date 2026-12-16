@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tip } from "../shortcuts";
-  import { Shuffle, MoveRight, SkipBack, SkipForward, Repeat, Repeat1, ListMusic, PictureInPicture2, Maximize2 } from "@lucide/svelte";
+  import { Shuffle, MoveRight, SkipBack, SkipForward, Repeat, Repeat1, ListMusic, PictureInPicture2, Maximize2, Users } from "@lucide/svelte";
+  import { togetherLine } from "@haze/ui/format";
   import { api } from "../api";
   import { store } from "../store.svelte";
   import Cover from "./Cover.svelte";
@@ -10,6 +11,7 @@
 
   const p = $derived(store.player);
   const nextRepeat = $derived(p.repeat === "off" ? "all" : p.repeat === "all" ? "one" : "off");
+  const t = $derived(store.together);
   const repeatLabel = $derived(p.repeat === "off" ? "Repetir: no" : p.repeat === "all" ? "Repetir: todo" : "Repetir: una");
 </script>
 
@@ -49,6 +51,17 @@
   </div>
 
   <div class="right">
+    <button
+      class="icon-btn together"
+      class:on={t.state === "on"}
+      class:waiting={t.state === "connecting" || t.state === "away"}
+      title={t.state === "off" ? "Escuchar juntos" : `${togetherLine(t)} · click para salir`}
+      aria-pressed={t.state !== "off"}
+      onclick={() => store.setTogetherOn(t.state === "off")}
+    >
+      <Users size={17} />
+      {#if t.state === "on" && t.members.length}<span class="badge">{t.members.length + 1}</span>{/if}
+    </button>
     <button class="icon-btn" class:on={store.view.name === "queue"} title="Cola" onclick={() => store.go({ name: "queue" })}>
       <ListMusic size={18} />
     </button>
@@ -117,6 +130,29 @@
     display: flex;
     align-items: center;
     gap: 14px;
+  }
+  .together {
+    position: relative;
+  }
+  .together.waiting {
+    color: var(--accent);
+    opacity: 0.55;
+  }
+  .badge {
+    position: absolute;
+    top: 2px;
+    right: 1px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
   }
   .right {
     display: flex;

@@ -26,6 +26,7 @@ pub struct Settings {
     pub ha: HomeAssistant,
     pub discord: Discord,
     pub sync: Sync,
+    pub together: Together,
     pub shortcuts: Shortcuts,
     pub song_sort: String,
     pub folder_sort: String,
@@ -201,6 +202,18 @@ impl Default for Sync {
     }
 }
 
+/// Escuchar juntos (ver `haze_core::together`): con quien se escucha lo arma el server de
+/// casa; prenderlo o apagarlo no se guarda (al abrir Haze, cada uno escucha lo suyo).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Together {
+    /// Donde esta la sala: IP o URL (el puerto es 7791). Vacio: el server de sincronizar.
+    /// Puede traer varias separadas por comas, como `sync.server`.
+    pub server: String,
+    /// Como lo ven los demas. Vacio: el usuario de sincronizar o el nombre del aparato.
+    pub name: String,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let music = dirs_music();
@@ -215,6 +228,7 @@ impl Default for Settings {
             ha: HomeAssistant::default(),
             discord: Discord::default(),
             sync: Sync::default(),
+            together: Together::default(),
             shortcuts: Shortcuts::default(),
             song_sort: "title_asc".into(),
             folder_sort: "name_asc".into(),

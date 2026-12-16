@@ -70,6 +70,8 @@ export type Settings = {
   discord: { enabled: boolean; token: string; muteLocal: boolean };
   /** Sincronizar con el server de casa (`haze_core::sync`). `folder` es solo de escritorio. */
   sync: { enabled: boolean; server: string; user: string; folder: string; interval: number };
+  /** Escuchar juntos (`haze_core::together`). Vacios: el server y el usuario de `sync`. */
+  together: { server: string; name: string };
   shortcuts: { toggle: string; next: string; previous: string; volumeUp: string; volumeDown: string; mini: string; random: string };
   songSort: string;
   folderSort: string;
@@ -105,6 +107,16 @@ export type SyncReport = {
   uploaded: number;
   failed: number;
   error: string | null;
+};
+
+/** Escuchar juntos (`haze_core::together::Status`). */
+export type TogetherStatus = {
+  /** "connecting": buscando la sala; "away": no se encontró. */
+  state: "off" | "connecting" | "on" | "away";
+  /** Los otros que están en la sala. */
+  members: string[];
+  /** Subiendo el tema que suena para los demás. */
+  uploading: boolean;
 };
 
 /** Una descarga de yt-dlp. */

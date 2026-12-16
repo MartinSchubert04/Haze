@@ -5,6 +5,7 @@
 //! de casa estan en `sync`.
 
 mod sync;
+mod together;
 mod updater;
 mod youtube;
 
@@ -27,11 +28,17 @@ use tokio::sync::{mpsc, watch};
 struct Library {
     songs: Vec<Arc<Song>>,
     by_id: HashMap<u64, Arc<Song>>,
+    /// La ruta en el disco de cada cancion (por id), para pasarla a escuchar juntos.
+    files: HashMap<u64, String>,
 }
 
 impl Library {
     fn get(&self, id: u64) -> Option<Arc<Song>> {
         self.by_id.get(&id).cloned()
+    }
+
+    fn file_path(&self, id: u64) -> Option<String> {
+        self.files.get(&id).cloned()
     }
 
     fn set(&mut self, songs: Vec<Song>) {
@@ -58,6 +65,7 @@ struct AppState {
     /// El motor ya esta conectado y la sesion anterior retomada.
     ready: Mutex<bool>,
     sync: sync::Sync,
+    together: together::Together,
 }
 
 /// Manda el estado y la posicion a la pantalla.
@@ -109,6 +117,7 @@ struct Bootstrap {
     update: Option<updater::UpdateInfo>,
     userdata: haze_core::userdata::UserData,
     sync: haze_core::sync::Report,
+    together: haze_core::together::Status,
 }
 
 #[tauri::command]
@@ -132,6 +141,7 @@ async fn bootstrap(app: AppHandle) -> Bootstrap {
         update: state.update.lock().unwrap().clone(),
         userdata: state.sync.data(),
         sync: state.sync.report(),
+        together: together::status(&app),
     };
     boot
 }
@@ -435,6 +445,15 @@ async fn load_library(app: &AppHandle) {
     match found {
         Ok(Ok(tracks)) => {
             let hidden = state.settings.lock().unwrap().hidden_folders.clone();
+            // MediaStore da la carpeta relativa al almacenamiento y el nombre.
+            let files: HashMap<u64, String> = tracks
+                .iter()
+                .filter(|t| !t.name.is_empty())
+                .map(|t| {
+                    let dir = t.folder.trim_matches('/');
+                    (haze_core::song::id_for(&t.uri), format!("/storage/emulated/0/{dir}/{}", t.name))
+                })
+                .collect();
             let songs: Vec<Song> = tracks
                 .into_iter()
                 .map(|t| t.into_song())
@@ -442,6 +461,7 @@ async fn load_library(app: &AppHandle) {
                 .collect();
             let mut lib = state.library.write().unwrap();
             lib.set(songs);
+            lib.files = files;
             let _ = app.emit("library://changed", &lib.songs);
         }
         Ok(Err(e)) => {
@@ -609,6 +629,7 @@ pub fn run() {
                 scanning: Mutex::new(false),
                 ready: Mutex::new(false),
                 sync: sync::Sync::new(&data_dir),
+                together: Default::default(),
             });
 
             tauri::async_runtime::spawn(start(handle));
@@ -636,6 +657,7 @@ pub fn run() {
             updater::update_install,
             sync::userdata_edit,
             sync::sync_now,
+            together::together_set,
         ])
         .build(tauri::generate_context!())
         .expect("no se pudo arrancar Haze")

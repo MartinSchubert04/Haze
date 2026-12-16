@@ -11,11 +11,12 @@ import type {
   Settings,
   Song,
   SyncReport,
+  TogetherStatus,
   UserData,
   UserOp,
 } from "@haze/ui/types";
 
-export type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Removed, Settings, Song, SyncReport, UserData, UserOp };
+export type { DownloadJob, LinkInfo, List, PlayerState, QueueEntry, QueueView, Removed, Settings, Song, SyncReport, TogetherStatus, UserData, UserOp };
 
 export type UpdateInfo = { version: string; status: "downloading" | "ready"; progress: number };
 
@@ -37,6 +38,7 @@ export type Bootstrap = {
   /** Listas y canciones dadas de baja. */
   userdata: UserData;
   sync: SyncReport;
+  together: TogetherStatus;
 };
 
 export type Control =
@@ -80,6 +82,8 @@ export const api = {
   /** Cambia las listas o las bajas. Devuelve el id de la lista tocada (la nueva, al crear). */
   editUser: (op: UserOp) => invoke<string | null>("userdata_edit", { op }),
   syncNow: () => invoke("sync_now"),
+  /** Join or leave the listen-together room. */
+  togetherSet: (on: boolean) => invoke<TogetherStatus>("together_set", { on }),
 };
 
 /** URL de la tapa: la miniatura remota o la del archivo (la sirve Rust desde MediaStore). */

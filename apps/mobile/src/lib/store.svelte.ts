@@ -11,6 +11,7 @@ import {
   type Settings,
   type Song,
   type SyncReport,
+  type TogetherStatus,
   type UpdateInfo,
   type UserData,
   type UserOp,
@@ -76,6 +77,7 @@ class Store {
   userdata = $state.raw<UserData>({ lists: [], removed: [] });
   syncReport = $state.raw<SyncReport>({ status: "", at: 0, downloaded: 0, uploaded: 0, failed: 0, error: null });
   syncProgress = $state<{ done: number; total: number } | null>(null);
+  together = $state<TogetherStatus>({ state: "off", members: [], uploading: false });
   settings = $state<Settings | null>(null);
   player = $state<PlayerState>(emptyState);
   scanning = $state(false);
@@ -134,6 +136,10 @@ class Store {
         this.syncDone(e.payload, was);
       }),
       listen<{ done: number; total: number }>("sync://progress", (e) => (this.syncProgress = e.payload)),
+      listen<TogetherStatus>("together://status", (e) => {
+        got("together");
+        this.setTogether(e.payload);
+      }),
       listen<boolean>("library://scanning", (e) => {
         got("scanning");
         this.scanning = e.payload;
@@ -173,6 +179,7 @@ class Store {
     if (!fresh.has("library")) this.library = b.songs;
     if (!fresh.has("userdata")) this.userdata = b.userdata;
     if (!fresh.has("sync")) this.syncReport = b.sync;
+    if (!fresh.has("together")) this.together = b.together;
     if (!fresh.has("player")) {
       this.player = b.state;
       this.setPosition(b.position);
@@ -316,6 +323,41 @@ class Store {
   private toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
   /** Muestra un aviso. Con `busy` queda (con una ruedita) hasta que se cambie con `setToast`. */
+  /** Says who joins and who leaves the room. */
+  private setTogether(next: TogetherStatus) {
+    const before = this.together;
+    if (this.ready && before.state === "on" && next.state === "on") {
+      for (const n of next.members.filter((m) => !before.members.includes(m))) this.toast(`${n} joined to listen together`);
+      for (const n of before.members.filter((m) => !next.members.includes(m))) this.toast(`${n} left`);
+    }
+    this.together = next;
+  }
+
+  async setTogetherOn(on: boolean) {
+    try {
+      this.setTogether(await api.togetherSet(on));
+    } catch (e) {
+      this.toast(String(e), "error");
+    }
+  }
+
+  /** How listen together is going, in one line. */
+  get togetherLine(): string {
+    const t = this.together;
+    switch (t.state) {
+      case "connecting":
+        return "Looking for the room…";
+      case "away":
+        return "Room not found: still trying";
+      case "on": {
+        const who = t.members.length ? `Listening with ${t.members.join(", ")}` : "In the room, waiting for someone";
+        return t.uploading ? `${who} · sending them the song` : who;
+      }
+      default:
+        return "Off";
+    }
+  }
+
   toast(text: string, kind: "info" | "error" = "info", busy = false) {
     const id = ++this.toastId;
     this.toasts = [...this.toasts, { id, text, kind, busy }];

@@ -37,6 +37,19 @@ pub trait Engine: Send {
     fn reopen_audio(&self) {}
 }
 
+/// Lo que hizo quien usa este Haze, para escuchar juntos ([`crate::together`]). Son solo
+/// las ordenes de la persona: lo que llega de la sala se aplica sin volver a avisar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Empezo otro tema: elegido a mano o, con `auto`, el que seguia al terminar otro.
+    Track { song: Arc<Song>, position: f64, playing: bool, auto: bool },
+    Playing(bool),
+    Seek(f64),
+    /// "Siguiente" o "anterior" sobre un tema que puso otro: lo resuelve el que lo puso.
+    Next,
+    Previous,
+}
+
 const NO_AUDIO: &str = "No hay salida de audio: revisá que haya parlantes o auriculares conectados.";
 
 /// Lo que avisa el motor de audio.
@@ -133,6 +146,16 @@ pub struct Player {
     has_audio_out: bool,
     /// Segundos seguidos "sonando" sin salida de audio.
     silent_ticks: u32,
+    /// Escuchando juntos: por aca salen las ordenes de la persona.
+    together: Option<Box<dyn Fn(Action) + Send>>,
+    /// Lo que suena vino de la sala (lo puso otro) y no esta en la cola de aca.
+    shared: bool,
+    /// Aplicando lo que dijo la sala: no se avisa de vuelta.
+    quiet: bool,
+    /// El tema que se carga ahora es el que seguia al terminar otro.
+    auto: bool,
+    /// Cuando se supo `position` (para estimarla entre un aviso del motor y el otro).
+    position_at: Instant,
 }
 
 pub type SharedPlayer = Arc<Mutex<Player>>;
@@ -169,6 +192,11 @@ impl Player {
                 start_paused: false,
                 has_audio_out: false,
                 silent_ticks: 0,
+                together: None,
+                shared: false,
+                quiet: false,
+                auto: false,
+                position_at: Instant::now(),
             },
             rx,
         )
@@ -192,6 +220,16 @@ impl Player {
         self.position
     }
 
+    /// La posicion ahora mismo: la ultima que dio el motor mas lo que paso desde entonces
+    /// si esta sonando (Android la manda dos veces por segundo).
+    pub fn live_position(&self) -> f64 {
+        if self.state.playing && !self.state.buffering {
+            self.position + self.position_at.elapsed().as_secs_f64()
+        } else {
+            self.position
+        }
+    }
+
     fn publish(&mut self) {
         self.state.position = self.position;
         let s = self.state.clone();
@@ -209,6 +247,15 @@ impl Player {
     fn queue_changed(&mut self) {
         self.state.queue_version += 1;
         self.publish();
+    }
+
+    fn emit(&self, action: Action) {
+        if self.quiet {
+            return;
+        }
+        if let Some(send) = &self.together {
+            send(action);
+        }
     }
 
     fn uid(&mut self) -> u64 {
@@ -234,6 +281,8 @@ impl Player {
 
     /// Carga en el motor la entrada actual de la cola.
     fn load_current(&mut self, start: f64) {
+        self.shared = false;
+        let auto = std::mem::take(&mut self.auto);
         let Some(entry) = self.queue.current().cloned() else {
             self.state.song = None;
             self.state.playing = false;
@@ -255,6 +304,7 @@ impl Player {
         self.start_paused = false;
         self.queue_changed();
         self.save_session();
+        self.emit(Action::Track { song: entry.song.clone(), position: start, playing: self.state.playing, auto });
     }
 
     // ---------------------------------------------------------------- comandos
@@ -315,8 +365,9 @@ impl Player {
         if let Some(e) = &self.engine {
             // Si el motor quedo parado (fin de la lista), "play" vuelve a cargar el tema.
             if !paused && !self.state.playing && self.position == 0.0 {
-                if let Some(entry) = self.queue.current() {
-                    e.load(&entry.song, 0.0, false);
+                let song = if self.shared { self.state.song.clone() } else { self.queue.current().map(|e| e.song.clone()) };
+                if let Some(song) = song {
+                    e.load(&song, 0.0, false);
                 }
             } else {
                 e.set_paused(paused);
@@ -327,9 +378,13 @@ impl Player {
         if paused {
             self.save_session();
         }
+        self.emit(Action::Playing(!paused));
     }
 
     pub fn next(&mut self) {
+        if self.shared && self.together.is_some() && !self.quiet {
+            return self.emit(Action::Next);
+        }
         self.advance(true);
     }
 
@@ -339,6 +394,13 @@ impl Player {
             self.seek(0.0);
             return;
         }
+        if self.shared && self.together.is_some() && !self.quiet {
+            return self.emit(Action::Previous);
+        }
+        self.previous_own();
+    }
+
+    fn back(&mut self) {
         let Some(cur) = self.queue.current_index else { return };
         if cur == 0 {
             self.seek(0.0);
@@ -349,7 +411,15 @@ impl Player {
     }
 
     fn advance(&mut self, manual: bool) {
-        let Some(cur) = self.queue.current_index else { return };
+        let Some(cur) = self.queue.current_index else {
+            if self.shared {
+                // Lo de la sala termino y aca no hay cola: queda parado.
+                self.state.playing = false;
+                self.publish();
+            }
+            return;
+        };
+        self.auto = !manual;
         if !manual && self.state.repeat == "one" {
             self.load_current(0.0);
             return;
@@ -369,6 +439,7 @@ impl Player {
             self.load_current(0.0);
         } else {
             // Fin de la lista: queda la ultima cargada, parada al principio.
+            self.auto = false;
             self.state.playing = false;
             self.position = 0.0;
             self.publish();
@@ -381,8 +452,10 @@ impl Player {
             e.seek(seconds);
         }
         self.position = seconds;
+        self.position_at = Instant::now();
         self.emit_position(true);
         self.publish();
+        self.emit(Action::Seek(seconds));
     }
 
     pub fn set_volume(&mut self, v: f64) {
@@ -505,6 +578,7 @@ impl Player {
         match ev {
             EngineEvent::Position(p) => {
                 self.position = p;
+                self.position_at = Instant::now();
                 self.emit_position(false);
             }
             EngineEvent::Duration(d) => {
@@ -550,13 +624,25 @@ impl Player {
                 self.state.buffering = false;
                 self.publish();
             }
-            EngineEvent::Ended => self.advance(false),
+            EngineEvent::Ended => {
+                if self.shared && self.together.is_some() {
+                    // Lo que sigue lo elige el que puso el tema (ver `together`).
+                    self.state.playing = false;
+                    self.publish();
+                } else {
+                    self.advance(false);
+                }
+            }
             EngineEvent::Failed(error) => {
                 let title = self.state.song.as_ref().map(|s| s.title.clone()).unwrap_or_default();
                 self.state.error = Some(format!("No se pudo reproducir \"{title}\": {error}"));
                 self.state.buffering = false;
                 self.errors_in_a_row += 1;
-                if self.errors_in_a_row < 3 {
+                if self.shared {
+                    // Lo de la sala no se saltea solo: se sigue con el proximo que llegue.
+                    self.state.playing = false;
+                    self.publish();
+                } else if self.errors_in_a_row < 3 {
                     self.advance(false);
                 } else {
                     self.state.playing = false;
@@ -591,6 +677,67 @@ impl Player {
         }
     }
 
+    // ---------------------------------------------------------------- juntos
+
+    /// Prende (con el canal por donde salen las ordenes) o apaga escuchar juntos. Al
+    /// apagarlo, lo que sonaba de la sala sigue hasta que termina y despues vuelve la
+    /// cola de aca.
+    pub fn set_together(&mut self, send: Option<Box<dyn Fn(Action) + Send>>) {
+        self.together = send;
+    }
+
+    /// Lo que suena lo puso otro en la sala.
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// Suena un tema de la sala, sin tocar la cola de aca.
+    pub fn play_shared(&mut self, song: Arc<Song>, position: f64, playing: bool) {
+        self.shared = true;
+        self.position = position.max(0.0);
+        self.state.duration = song.duration_ms as f64 / 1000.0;
+        self.state.error = None;
+        self.state.buffering = true;
+        if let Some(e) = &self.engine {
+            e.load(&song, self.position, !playing);
+        }
+        self.state.song = Some(song);
+        self.state.playing = playing;
+        self.publish();
+    }
+
+    /// Pausa o sigue porque lo dijo la sala.
+    pub fn apply_playing(&mut self, playing: bool) {
+        self.quiet = true;
+        self.set_paused(!playing);
+        self.quiet = false;
+    }
+
+    /// Salta a donde va la sala.
+    pub fn apply_seek(&mut self, seconds: f64) {
+        self.quiet = true;
+        self.seek(seconds);
+        self.quiet = false;
+    }
+
+    /// "Siguiente" con la cola de aca, aunque lo que suena sea de la sala.
+    pub fn next_own(&mut self) {
+        self.advance(true);
+    }
+
+    pub fn previous_own(&mut self) {
+        if self.shared {
+            // Volver a lo que sonaba aca antes del tema de la sala.
+            return self.load_current(0.0);
+        }
+        self.back();
+    }
+
+    /// Termino un tema de la sala y el que lo puso no eligio otro: sigue la cola de aca.
+    pub fn end_own(&mut self) {
+        self.advance(false);
+    }
+
     // ---------------------------------------------------------------- sesion
 
     pub fn save_session(&self) {
@@ -607,7 +754,8 @@ impl Player {
                 })
                 .collect(),
             current: self.queue.current_index,
-            position: self.position,
+            // Lo de la sala no es de esta cola.
+            position: if self.shared { 0.0 } else { self.position },
         };
         if let Ok(json) = serde_json::to_vec(&session) {
             let _ = std::fs::write(&self.session_path, json);
@@ -853,5 +1001,67 @@ mod tests {
         assert!(!q.state().playing);
         assert_eq!(q.state().context, "Todas");
         let _ = std::fs::remove_file(&q.session_path);
+    }
+
+    fn together(p: &mut Player) -> Arc<StdMutex<Vec<Action>>> {
+        let sent = Arc::new(StdMutex::new(Vec::new()));
+        let s = sent.clone();
+        p.set_together(Some(Box::new(move |a| s.lock().unwrap().push(a))));
+        sent
+    }
+
+    #[test]
+    fn together_sends_what_the_person_does_and_marks_what_follows_an_end() {
+        let (mut p, _log, _rx) = player("all");
+        let sent = together(&mut p);
+        p.play_context((1..=2).map(song).collect(), 0, String::new());
+        p.set_paused(true);
+        p.seek(30.0);
+        p.on_event(EngineEvent::Ended);
+        let sent = std::mem::take(&mut *sent.lock().unwrap());
+        assert_eq!(
+            sent,
+            vec![
+                Action::Track { song: song(1), position: 0.0, playing: true, auto: false },
+                Action::Playing(false),
+                Action::Seek(30.0),
+                Action::Track { song: song(2), position: 0.0, playing: true, auto: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_song_from_the_room_plays_outside_the_queue_and_waits_at_the_end() {
+        let (mut p, log, _rx) = player("all");
+        let sent = together(&mut p);
+        p.play_context((1..=3).map(song).collect(), 0, String::new());
+        sent.lock().unwrap().clear();
+        log.take();
+
+        p.play_shared(song(9), 12.0, true);
+        p.apply_playing(false);
+        p.apply_seek(20.0);
+        assert_eq!(log.take(), vec!["load /m/9.mp3 12 false", "pause true", "seek 20"]);
+        assert!(sent.lock().unwrap().is_empty(), "lo de la sala no vuelve a la sala");
+        assert_eq!(p.queue_view().current_index, Some(0));
+
+        // "Siguiente" sobre lo de otro lo resuelve el que lo puso.
+        p.next();
+        assert_eq!(sent.lock().unwrap().pop(), Some(Action::Next));
+        assert_eq!(playing(&p), Some(9));
+        // Al terminar no sigue solo: espera a la sala.
+        p.on_event(EngineEvent::Ended);
+        assert_eq!(playing(&p), Some(9));
+        assert!(!p.state().playing);
+        // Si nadie eligio, sigue la cola de aca.
+        p.end_own();
+        assert_eq!(playing(&p), Some(2));
+        assert!(matches!(sent.lock().unwrap().pop(), Some(Action::Track { auto: true, .. })));
+
+        // Saliendo de la sala, un tema de la sala sigue la cola de aca al terminar.
+        p.play_shared(song(9), 0.0, true);
+        p.set_together(None);
+        p.on_event(EngineEvent::Ended);
+        assert_eq!(playing(&p), Some(3));
     }
 }

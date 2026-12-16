@@ -23,5 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && unzip /tmp/deno.zip -d /usr/local/bin && rm /tmp/deno.zip \
     && apt-get purge -y unzip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 COPY --from=build /haze-bot /usr/local/bin/haze-bot
-EXPOSE 7790
+# 7790: la biblioteca y sincronizar (red de casa). 7791: escuchar juntos (se puede dar por
+# Tailscale a alguien de afuera sin abrirle lo demas).
+EXPOSE 7790 7791
 CMD ["haze-bot"]

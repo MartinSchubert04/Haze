@@ -28,7 +28,9 @@ android {
     compileSdk = 37
     namespace = "app.haze.player"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        // Escuchar juntos: ExoPlayer pide el audio y las tapas al server de casa por HTTP
+        // plano (por Tailscale ya va cifrado). Lo demas de la app va por HTTPS igual.
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "app.haze.player"
         minSdk = 24
         targetSdk = 37

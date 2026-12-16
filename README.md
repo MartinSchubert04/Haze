@@ -22,6 +22,14 @@ window closed.
   the PC and the phone download what they're missing, upload what's new and merge the playlists. Only on the home
   network and without ever deleting a file. "Dar de baja" (Remove) on a song hides it on every
   device without deleting it; it can be restored in Ajustes (Settings).
+- **Listen together:** with another Haze (PC or phone) connected to the home server, both
+  play the same song at the same time, each at their own volume, and anyone can change the
+  song, pause or seek. It can be turned off at any moment. Nobody downloads the other's
+  music: a song this device has plays from disk, one on the server streams as is (no
+  re-encoding), and one only the other person has is uploaded by their Haze to a temporary
+  folder on the server (not the music folder) and streams while it uploads. The room is on
+  its own port (7791), so someone from outside can be given access to just that through
+  Tailscale. See `crates/haze-core/src/together.rs`.
 - **Favorite folders:** they are the download destinations and the sidebar shortcuts.
 - **Mini player:** a small pinned window, always on top.
 - **Home Assistant over MQTT:** the entities show up on their own (state, song, cover, buttons,

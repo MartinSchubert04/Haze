@@ -15,6 +15,7 @@
     House,
     Library,
     CircleArrowUp,
+    Users,
   } from "@lucide/svelte";
   import { THEMES, palettesOf, paletteOf, themeOf } from "@haze/ui/themes";
   import { folderName, plural, songCount } from "../format";
@@ -48,6 +49,15 @@
   );
 
   // Server y usuario se guardan con un boton, como HA: cada letra arrancaria una vuelta.
+  let togetherDraft = $state({ server: store.settings!.together.server, name: store.settings!.together.name });
+  const togetherDirty = $derived(togetherDraft.server.trim() !== s.together.server || togetherDraft.name.trim() !== s.together.name);
+
+  async function saveTogether() {
+    await store.saveSettings((x) => (x.together = { server: togetherDraft.server.trim(), name: togetherDraft.name.trim() }));
+    // Already in: join again with the new values.
+    if (store.together.state !== "off") store.setTogetherOn(true);
+  }
+
   let syncDraft = $state({ server: store.settings!.sync.server, user: store.settings!.sync.user });
   const syncDirty = $derived(
     syncDraft.server.trim() !== s.sync.server || (syncDraft.user.trim() || "default") !== s.sync.user,
@@ -304,6 +314,39 @@
             <RefreshCw size={15} class={syncing ? "spin" : ""} /> Sync now
           </button>
         {/if}
+      </div>
+    </Section>
+
+    <Section id="together" title="Listen together" icon={Users} summary={store.together.state === "off" ? "Off" : store.togetherLine} ok={store.together.state === "on"}>
+      <p class="hint">
+        With another Haze on the same server you hear the same song at the same time, each at your own volume. Anyone can change
+        the song, pause or seek. Nobody downloads the other's music: what's not on this phone streams from the server as is, with
+        no quality loss.
+      </p>
+      <label class="row">
+        <span>Listen together</span>
+        <input type="checkbox" checked={store.together.state !== "off"} onchange={(e) => store.setTogetherOn(e.currentTarget.checked)} />
+      </label>
+      <div class="form">
+        <label>
+          Server<input
+            type="text"
+            inputmode="url"
+            bind:value={togetherDraft.server}
+            placeholder={s.sync.server || "100.100.167.102"}
+            autocapitalize="off"
+          />
+          <span class="hint">Empty: the sync server. From outside, the server's Tailscale IP.</span>
+        </label>
+        <label>
+          Your name<input
+            type="text"
+            bind:value={togetherDraft.name}
+            placeholder={s.sync.user !== "default" ? s.sync.user : "How others see you"}
+            autocomplete="off"
+          />
+        </label>
+        <button class="pill primary save" disabled={!togetherDirty} onclick={saveTogether}>Save</button>
       </div>
     </Section>
 

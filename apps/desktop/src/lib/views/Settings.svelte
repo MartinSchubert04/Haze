@@ -6,7 +6,7 @@
   import { FolderPlus, Trash2, RefreshCw, Star, ImagePlus, Check, Download, ChevronDown, RotateCcw, EyeOff, Undo2, Speaker } from "@lucide/svelte";
   import { api, fileUrl, type AudioDevice } from "../api";
   import { store } from "../store.svelte";
-  import { folderName, plural } from "@haze/ui/format";
+  import { folderName, plural, togetherLine } from "@haze/ui/format";
   import { THEMES, palettesOf, paletteOf, themeOf } from "@haze/ui/themes";
 
   const ACCENTS = [
@@ -162,6 +162,15 @@
   let syncDraft = $state({ server: store.settings!.sync.server, user: store.settings!.sync.user });
   const syncDirty = $derived(syncDraft.server.trim() !== s.sync.server || (syncDraft.user.trim() || "default") !== s.sync.user);
 
+  let togetherDraft = $state({ server: store.settings!.together.server, name: store.settings!.together.name });
+  const togetherDirty = $derived(togetherDraft.server.trim() !== s.together.server || togetherDraft.name.trim() !== s.together.name);
+
+  async function saveTogether() {
+    await store.saveSettings((x) => (x.together = { server: togetherDraft.server.trim(), name: togetherDraft.name.trim() }));
+    // Ya adentro: se vuelve a entrar con lo nuevo.
+    if (store.together.state !== "off") store.setTogetherOn(true);
+  }
+
   function setSync(patch: Partial<typeof s.sync>) {
     store.saveSettings((x) => (x.sync = { ...x.sync, ...patch }));
   }
@@ -290,6 +299,31 @@
           {/each}
         </div>
       {/if}
+    </section>
+
+    <!-- ------------------------------------------------------------ juntos -->
+    <section>
+      <h2>Escuchar juntos</h2>
+      <p>
+        Con otro Haze conectado al mismo server suenan lo mismo al mismo tiempo, cada uno con su volumen. Cualquiera cambia el tema, pausa o
+        adelanta. Nadie se baja la música del otro: lo que no está en esta PC se escucha del server tal cual, sin perder calidad.
+      </p>
+      <label class="toggle">
+        <div>
+          <div>Escuchar juntos</div>
+          <div class="hint">{togetherLine(store.together)}</div>
+        </div>
+        <input type="checkbox" checked={store.together.state !== "off"} onchange={(e) => store.setTogetherOn(e.currentTarget.checked)} />
+      </label>
+      <div class="form">
+        <label title="Vacío: el server de sincronizar. Desde afuera, la IP de Tailscale del server."
+          >Server<input type="text" bind:value={togetherDraft.server} placeholder={s.sync.server || "100.100.167.102"} /></label
+        >
+        <label>Tu nombre<input type="text" bind:value={togetherDraft.name} placeholder={s.sync.user !== "default" ? s.sync.user : "Cómo te ven los demás"} autocomplete="off" /></label>
+      </div>
+      <div class="save">
+        <button class="pill primary" disabled={!togetherDirty} onclick={saveTogether}>Guardar</button>
+      </div>
     </section>
 
     <!-- ------------------------------------------------------------ descargas -->

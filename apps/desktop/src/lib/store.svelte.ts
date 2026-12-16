@@ -1,7 +1,7 @@
 // Estado global de la interfaz. Rust es la fuente de verdad: esto es un espejo que se
 // actualiza con los eventos que emite el backend.
 import { listen } from "@tauri-apps/api/event";
-import { api, type DiscordStatus, type DownloadJob, type List, type PlayerState, type Settings, type Song, type SyncReport, type UpdateInfo, type UserData, type UserOp } from "./api";
+import { api, type DiscordStatus, type DownloadJob, type List, type PlayerState, type Settings, type Song, type SyncReport, type TogetherStatus, type UpdateInfo, type UserData, type UserOp } from "./api";
 import { folderName, sortKey } from "@haze/ui/format";
 import { fileKey, listSongs, removedSet, uniqueFiles, visibleLists, visibleSongs } from "@haze/ui/library";
 import { prettyShortcut } from "./shortcuts";
@@ -48,6 +48,7 @@ class Store {
   userdata = $state.raw<UserData>({ lists: [], removed: [] });
   sync = $state<SyncReport>({ status: "", at: 0, downloaded: 0, uploaded: 0, failed: 0, error: null });
   syncProgress = $state<{ done: number; total: number } | null>(null);
+  together = $state<TogetherStatus>({ state: "off", members: [], uploading: false });
   namePrompt = $state<NamePrompt | null>(null);
   confirmDialog = $state<Confirm | null>(null);
   settings = $state<Settings | null>(null);
@@ -122,6 +123,10 @@ class Store {
         if (e.payload.status !== "running") this.syncProgress = null;
       }),
       listen<{ done: number; total: number }>("sync://progress", (e) => (this.syncProgress = e.payload)),
+      listen<TogetherStatus>("together://status", (e) => {
+        got("together");
+        this.setTogether(e.payload);
+      }),
       listen<boolean>("library://scanning", (e) => {
         got("scanning");
         this.scanning = e.payload;
@@ -167,6 +172,7 @@ class Store {
     }
     if (!fresh.has("userdata")) this.userdata = b.userdata;
     if (!fresh.has("sync")) this.sync = b.sync;
+    if (!fresh.has("together")) this.together = b.together;
     if (!fresh.has("player")) {
       this.player = b.state;
       this.setPosition(b.position);
@@ -183,6 +189,24 @@ class Store {
   }
 
 
+
+  /** Avisa quién entra y quién sale de la sala. */
+  private setTogether(next: TogetherStatus) {
+    const before = this.together;
+    if (this.ready && before.state === "on" && next.state === "on") {
+      for (const n of next.members.filter((m) => !before.members.includes(m))) this.toast(`${n} se sumó a escuchar juntos`);
+      for (const n of before.members.filter((m) => !next.members.includes(m))) this.toast(`${n} dejó de escuchar juntos`);
+    }
+    this.together = next;
+  }
+
+  async setTogetherOn(on: boolean) {
+    try {
+      this.setTogether(await api.togetherSet(on));
+    } catch (e) {
+      this.toast(String(e), "error");
+    }
+  }
 
   private setPosition(p: number) {
     this.posBase = p;

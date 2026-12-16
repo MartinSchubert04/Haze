@@ -19,6 +19,9 @@ services:
     # La tele la pide en la red de casa (docs/tizen.md). No abrir este puerto en el router.
     ports:
       - "7790:7790"
+      # Escuchar juntos: solo la sala y el audio de lo que suena. Es el unico puerto que hace
+      # falta darle por Tailscale a alguien de afuera.
+      - "7791:7791"
     volumes:
       # La musica: carpetas como las de la PC (las de generos pueden ser hardlinks de All).
       - ${HAZE_MUSIC:-/home/tincho/music}:/music

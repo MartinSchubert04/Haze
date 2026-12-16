@@ -11,6 +11,7 @@ mod media_keys;
 mod mpv;
 mod player;
 mod sync;
+mod together;
 mod tools;
 mod updater;
 mod youtube;
@@ -48,6 +49,7 @@ pub struct AppState {
     pub update: Mutex<updater::Pending>,
     pub discord: discord::Discord,
     pub sync: sync::Sync,
+    pub together: together::Together,
 }
 
 /// Ordenes que llegan de afuera de la interfaz: bandeja, teclas multimedia, HA.
@@ -199,6 +201,7 @@ struct Bootstrap {
     version: String,
     userdata: haze_core::userdata::UserData,
     sync: haze_core::sync::Report,
+    together: haze_core::together::Status,
 }
 
 #[tauri::command]
@@ -228,6 +231,7 @@ async fn bootstrap(app: AppHandle) -> Bootstrap {
         version: env!("CARGO_PKG_VERSION").into(),
         userdata: state.sync.data(),
         sync: state.sync.report(),
+        together: together::status(&app),
     }
 }
 
@@ -990,6 +994,7 @@ pub fn quit_app(app: &AppHandle) {
 
 pub(crate) fn shutdown(app: &AppHandle) {
     discord::shutdown(app);
+    together::shutdown(app);
     let state = app.state::<AppState>();
     if let Ok(p) = state.player.try_lock() {
         p.save_session();
@@ -1120,6 +1125,7 @@ pub fn run() {
                 update: Mutex::new(Default::default()),
                 discord: discord::Discord::new(discord_cfg.mute_local),
                 sync: sync::Sync::new(&data_dir),
+                together: Default::default(),
             });
             if discord_cfg.enabled {
                 let h = handle.clone();
@@ -1172,6 +1178,7 @@ pub fn run() {
             window_ready,
             sync::userdata_edit,
             sync::sync_now,
+            together::together_set,
         ])
         .build(tauri::generate_context!())
         .expect("no se pudo iniciar la app")
