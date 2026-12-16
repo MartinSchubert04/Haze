@@ -25,6 +25,22 @@ use crate::song::{id_for, Song, SongKind};
 
 /// Puerto de la sala.
 pub const PORT: u16 = 7791;
+/// Donde se busca la sala si no se puso otra: el server de casa por Tailscale (MagicDNS).
+/// El nombre completo anda tambien desde otro tailnet (alguien con quien se compartio el
+/// server); el corto, en los aparatos propios.
+pub const DEFAULT_SERVER: &str = "mrtn-server.tailbce521.ts.net, mrtn-server";
+
+/// Las direcciones donde buscar la sala: la de Ajustes si hay, si no las de sincronizar y
+/// [`DEFAULT_SERVER`]. Se prueban todas a la vez (ver [`servers`]).
+pub fn server_for(together: &str, sync: &str) -> String {
+    if !together.trim().is_empty() {
+        together.trim().to_string()
+    } else if sync.trim().is_empty() {
+        DEFAULT_SERVER.to_string()
+    } else {
+        format!("{}, {DEFAULT_SERVER}", sync.trim())
+    }
+}
 /// Cuanto puede irse un aparato de la sala antes de que se lo corrija, en segundos.
 pub const TOLERANCE: f64 = 0.3;
 /// Cuanto espera el server un cambio antes de contestar igual, en ms.
@@ -748,6 +764,12 @@ mod tests {
             ["http://192.168.0.100:7791", "http://srv:9000"]
         );
         assert!(servers(" ").is_empty());
+        assert_eq!(
+            servers(&server_for("", "")),
+            ["http://mrtn-server.tailbce521.ts.net:7791", "http://mrtn-server:7791"]
+        );
+        assert_eq!(servers(&server_for("", "192.168.0.100")).len(), 3);
+        assert_eq!(servers(&server_for("10.0.0.1", "192.168.0.100")), ["http://10.0.0.1:7791"]);
     }
 
     #[test]

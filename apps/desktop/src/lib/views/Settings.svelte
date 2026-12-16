@@ -316,8 +316,8 @@
         <input type="checkbox" checked={store.together.state !== "off"} onchange={(e) => store.setTogetherOn(e.currentTarget.checked)} />
       </label>
       <div class="form">
-        <label title="Vacío: el server de sincronizar. Desde afuera, la IP de Tailscale del server."
-          >Server<input type="text" bind:value={togetherDraft.server} placeholder={s.sync.server || "100.100.167.102"} /></label
+        <label title="Vacío: lo busca solo (el server de sincronizar y mrtn-server por Tailscale)."
+          >Server<input type="text" bind:value={togetherDraft.server} placeholder="mrtn-server (automático)" /></label
         >
         <label>Tu nombre<input type="text" bind:value={togetherDraft.name} placeholder={s.sync.user !== "default" ? s.sync.user : "Cómo te ven los demás"} autocomplete="off" /></label>
       </div>

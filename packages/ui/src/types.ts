@@ -70,7 +70,7 @@ export type Settings = {
   discord: { enabled: boolean; token: string; muteLocal: boolean };
   /** Sincronizar con el server de casa (`haze_core::sync`). `folder` es solo de escritorio. */
   sync: { enabled: boolean; server: string; user: string; folder: string; interval: number };
-  /** Escuchar juntos (`haze_core::together`). Vacios: el server y el usuario de `sync`. */
+  /** Escuchar juntos (`haze_core::together`). Server vacio: lo busca solo (mrtn-server por Tailscale). */
   together: { server: string; name: string };
   shortcuts: { toggle: string; next: string; previous: string; volumeUp: string; volumeDown: string; mini: string; random: string };
   songSort: string;

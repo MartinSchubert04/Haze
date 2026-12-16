@@ -51,11 +51,12 @@ impl Host for Phone {
     }
 }
 
-/// Con quien y como: la sala de Ajustes o, si no hay, el server de sincronizar; el nombre
+/// Con quien y como: la sala de Ajustes o, si no hay, el server de sincronizar y
+/// `mrtn-server` por Tailscale; el nombre
 /// de Ajustes, el usuario de sincronizar o el modelo del telefono.
 fn config(app: &AppHandle) -> (String, String) {
     let settings = app.state::<AppState>().settings.lock().unwrap().clone();
-    let server = if settings.together.server.trim().is_empty() { settings.sync.server } else { settings.together.server };
+    let server = together::server_for(&settings.together.server, &settings.sync.server);
     let name = [settings.together.name, settings.sync.user]
         .into_iter()
         .map(|n| n.trim().to_string())
@@ -67,9 +68,6 @@ fn config(app: &AppHandle) -> (String, String) {
 #[tauri::command]
 pub async fn together_set(app: AppHandle, on: bool) -> Result<Status, String> {
     let (server, name) = config(&app);
-    if on && together::servers(&server).is_empty() {
-        return Err("Set the server first (Settings → Listen together)".into());
-    }
     // Arrancar y parar toman el reproductor sin esperar: fuera del hilo de async.
     let h = app.clone();
     tauri::async_runtime::spawn_blocking(move || {

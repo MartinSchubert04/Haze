@@ -333,10 +333,10 @@
             type="text"
             inputmode="url"
             bind:value={togetherDraft.server}
-            placeholder={s.sync.server || "100.100.167.102"}
+            placeholder="mrtn-server (automatic)"
             autocapitalize="off"
           />
-          <span class="hint">Empty: the sync server. From outside, the server's Tailscale IP.</span>
+          <span class="hint">Leave it empty: it finds the home server by itself through Tailscale (mrtn-server).</span>
         </label>
         <label>
           Your name<input

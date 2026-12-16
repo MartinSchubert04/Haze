@@ -207,8 +207,9 @@ impl Default for Sync {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Together {
-    /// Donde esta la sala: IP o URL (el puerto es 7791). Vacio: el server de sincronizar.
-    /// Puede traer varias separadas por comas, como `sync.server`.
+    /// Donde esta la sala: IP, nombre o URL (el puerto es 7791). Vacio: el server de
+    /// sincronizar y `mrtn-server` por Tailscale (`together::server_for`). Puede traer
+    /// varias separadas por comas, como `sync.server`.
     pub server: String,
     /// Como lo ven los demas. Vacio: el usuario de sincronizar o el nombre del aparato.
     pub name: String,
