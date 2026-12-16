@@ -31,7 +31,8 @@ pub const PORT: u16 = 7791;
 /// Donde se busca la sala si no se puso otra: el server de casa por Tailscale (MagicDNS).
 /// El nombre completo anda tambien desde otro tailnet (alguien con quien se compartio el
 /// server); el corto, en los aparatos propios.
-pub const DEFAULT_SERVER: &str = "mrtn-server.tailbce521.ts.net, mrtn-server";
+/// La IP de Tailscale va tambien por si el DNS de Tailscale no anda en ese aparato.
+pub const DEFAULT_SERVER: &str = "mrtn-server.tailbce521.ts.net, mrtn-server, 100.100.167.102";
 
 /// Las direcciones donde buscar la sala: la de Ajustes si hay, si no las de sincronizar y
 /// [`DEFAULT_SERVER`]. Se prueban todas a la vez (ver [`servers`]).
@@ -45,7 +46,10 @@ pub fn server_for(together: &str, sync: &str) -> String {
     }
 }
 /// Cuanto puede irse un aparato de la sala antes de que se lo corrija, en segundos.
-pub const TOLERANCE: f64 = 0.3;
+pub const TOLERANCE: f64 = 0.5;
+/// Corregir es saltar y saltar hace un corte (Android rearma el buffer): mientras suena,
+/// como mucho una vez cada tanto.
+pub const FIX_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 /// Cuanto espera el server un cambio antes de contestar igual, en ms.
 pub const WAIT_MS: u64 = 4000;
 /// Sin preguntar en este tiempo, un aparato sale de la sala, en ms.
@@ -427,6 +431,11 @@ mod client {
         offset: i64,
         best_rtt: Option<(i64, Instant)>,
         last_fix: Option<Instant>,
+        /// Cuanto tarda este aparato en volver a sonar despues de saltar (o de cargar), en
+        /// segundos: se salta eso mas adelante para caer justo. Se aprende de lo que falto
+        /// en cada correccion; sin esto, cada salto lo dejaba atras de nuevo y se corregia
+        /// cada pocos segundos.
+        lead: f64,
         /// El tema de la sala que suena aca.
         joined: Option<u64>,
         /// El tema de la sala del que se salio esta persona (eligio algo suyo).
@@ -820,8 +829,9 @@ mod client {
                 let song = Arc::new(song_for(track, local, &base));
                 s.joined = Some(entry.id);
                 s.last_fix = Some(Instant::now());
+                let start = if room.playing && expected > 0.0 { expected + s.lead } else { expected };
                 drop(s);
-                p.play_shared(song, expected, room.playing);
+                p.play_shared(song, start, room.playing);
                 return None;
             }
             if duration > 0.0 && expected >= duration - 0.5 {
@@ -837,12 +847,24 @@ mod client {
             if st.buffering {
                 return None;
             }
-            let off = (p.live_position() - expected).abs();
-            let recent = s.last_fix.is_some_and(|t| t.elapsed() < Duration::from_secs(4));
-            if off > TOLERANCE && (!recent || !room.playing) {
+            // Solo en la sala no hay con quien estar a tiempo: no se corta nada.
+            if room.playing && room.members.iter().all(|m| m.id == self.member) {
+                return None;
+            }
+            let off = p.live_position() - expected;
+            let recent = s.last_fix.is_some_and(|t| t.elapsed() < FIX_EVERY);
+            if off.abs() > TOLERANCE && (!recent || !room.playing) {
                 s.last_fix = Some(Instant::now());
+                let target = if room.playing {
+                    // Atras por lo que tardo el ultimo salto (o la carga): la proxima vez se
+                    // salta eso mas adelante.
+                    s.lead = (s.lead - off).clamp(0.0, 2.0);
+                    expected + s.lead
+                } else {
+                    expected
+                };
                 drop(s);
-                p.apply_seek(expected);
+                p.apply_seek(target);
             }
             None
         }
@@ -922,9 +944,9 @@ mod tests {
         assert!(servers(" ").is_empty());
         assert_eq!(
             servers(&server_for("", "")),
-            ["http://mrtn-server.tailbce521.ts.net:7791", "http://mrtn-server:7791"]
+            ["http://mrtn-server.tailbce521.ts.net:7791", "http://mrtn-server:7791", "http://100.100.167.102:7791"]
         );
-        assert_eq!(servers(&server_for("", "192.168.0.100")).len(), 3);
+        assert_eq!(servers(&server_for("", "192.168.0.100")).len(), 4);
         assert_eq!(servers(&server_for("10.0.0.1", "192.168.0.100")), ["http://10.0.0.1:7791"]);
     }
 

@@ -194,3 +194,136 @@ fn two_players_listen_together() {
     b.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Un motor como ExoPlayer: cargar o saltar lo deja `LAG` sin avanzar (rearma el buffer).
+#[derive(Clone)]
+struct Sim(Arc<Mutex<SimState>>);
+
+struct SimState {
+    base: f64,
+    at: Instant,
+    paused: bool,
+    loaded: bool,
+    log: Vec<String>,
+}
+
+const LAG: Duration = Duration::from_millis(800);
+
+impl Sim {
+    fn new() -> Self {
+        Sim(Arc::new(Mutex::new(SimState { base: 0.0, at: Instant::now(), paused: true, loaded: true, log: Vec::new() })))
+    }
+    fn position(s: &SimState) -> f64 {
+        if s.paused {
+            return s.base;
+        }
+        let since = s.at.elapsed().saturating_sub(LAG);
+        s.base + since.as_secs_f64()
+    }
+    fn count(&self, what: &str) -> usize {
+        self.0.lock().unwrap().log.iter().filter(|l| l.starts_with(what)).count()
+    }
+}
+
+impl Engine for Sim {
+    fn load(&self, song: &Song, start: f64, paused: bool) {
+        let mut s = self.0.lock().unwrap();
+        s.log.push(format!("load {}", song.path));
+        (s.base, s.at, s.paused, s.loaded) = (start, Instant::now(), paused, false);
+    }
+    fn set_paused(&self, paused: bool) {
+        let mut s = self.0.lock().unwrap();
+        s.base = Sim::position(&s);
+        s.at = Instant::now() - LAG;
+        s.paused = paused;
+        s.log.push(format!("pause {paused}"));
+    }
+    fn seek(&self, seconds: f64) {
+        let mut s = self.0.lock().unwrap();
+        s.log.push(format!("seek {seconds:.2}"));
+        (s.base, s.at) = (seconds, Instant::now());
+    }
+    fn set_volume(&self, _: f64) {}
+    fn stop(&self) {}
+}
+
+/// Avisa la posicion dos veces por segundo, como la app de Android.
+fn tick(p: haze_core::player::SharedPlayer, sim: Sim, stop: Arc<std::sync::atomic::AtomicBool>) {
+    std::thread::spawn(move || {
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let (pos, loaded) = {
+                let mut s = sim.0.lock().unwrap();
+                let ready = s.at.elapsed() >= LAG;
+                let loaded = ready && !s.loaded;
+                if loaded {
+                    s.loaded = true;
+                }
+                (Sim::position(&s), loaded)
+            };
+            let mut pl = p.blocking_lock();
+            if loaded {
+                pl.on_event(haze_core::player::EngineEvent::Loaded);
+            }
+            pl.on_event(haze_core::player::EngineEvent::Position(pos));
+            drop(pl);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
+fn sim_player(name: &str) -> (haze_core::player::SharedPlayer, Sim) {
+    let session = std::env::temp_dir().join(format!("haze-e2e-sim-{name}-{}.json", std::process::id()));
+    let (mut p, _rx) = Player::new(Quiet, 70.0, false, "all".into(), session);
+    let sim = Sim::new();
+    p.attach(sim.clone());
+    (Arc::new(tokio::sync::Mutex::new(p)), sim)
+}
+
+/// Saltar para corregir hace un corte: tiene que pasar una vez y no cada pocos segundos.
+#[test]
+#[ignore]
+fn a_slow_engine_is_not_corrected_over_and_over() {
+    let server = std::env::var("HAZE_TOGETHER_TEST").expect("HAZE_TOGETHER_TEST");
+    let yt = |v: &str| Song {
+        id: id_for(v),
+        path: format!("https://www.youtube.com/watch?v={v}"),
+        title: v.into(),
+        artist: "x".into(),
+        album: String::new(),
+        duration_ms: 240_000,
+        mtime: 0,
+        folder: String::new(),
+        kind: SongKind::Stream,
+        thumb: None,
+        has_cover: false,
+        file: 0,
+    };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (pa, a_sim) = sim_player("a");
+    let (pb, b_sim) = sim_player("b");
+    tick(pa.clone(), a_sim.clone(), stop.clone());
+    tick(pb.clone(), b_sim.clone(), stop.clone());
+    let sa = Arc::new(Mutex::new(Status::default()));
+    let sb = Arc::new(Mutex::new(Status::default()));
+
+    // Solo en la sala.
+    let a = together::start(&server, "Solo", pa.clone(), Fake { songs: vec![], status: sa.clone() });
+    wait("A entra", || sa.lock().unwrap().state == "on");
+    a.add(&yt("solo")).unwrap();
+    std::thread::sleep(Duration::from_secs(16));
+    let alone = a_sim.count("seek");
+
+    // Con otro.
+    let b = together::start(&server, "Otro", pb.clone(), Fake { songs: vec![], status: sb.clone() });
+    wait("B carga", || b_sim.count("load") == 1);
+    std::thread::sleep(Duration::from_secs(20));
+    let (a_seeks, b_seeks) = (a_sim.count("seek") - alone, b_sim.count("seek"));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    eprintln!("solo: {alone} saltos; juntos: A {a_seeks}, B {b_seeks}");
+    eprintln!("A: {:?}", a_sim.0.lock().unwrap().log);
+    eprintln!("B: {:?}", b_sim.0.lock().unwrap().log);
+    a.stop();
+    b.stop();
+    assert!(alone <= 1, "solo en la sala salto {alone} veces");
+    assert!(a_seeks <= 1 && b_seeks <= 2, "juntos saltaron A {a_seeks}, B {b_seeks}");
+}
